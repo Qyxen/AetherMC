@@ -39,14 +39,15 @@ def load(
 
 
 def __getattr__(name: str):
-    if name == "AetherUniverse":
-        from .openmc_universe import AetherUniverse
-        return AetherUniverse
+    if name in ("AetherMCUniverse", "AetherUniverse"):
+        from .openmc_universe import AetherMCUniverse
+        return AetherMCUniverse
     raise AttributeError(f"module 'aethermc' has no attribute {name!r}")
 
 
 __all__ = [
     "__version__",
+    "AetherMCUniverse",
     "AetherUniverse",
     "BoundaryCondition",
     "BuildStats",

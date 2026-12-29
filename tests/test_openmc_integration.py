@@ -162,7 +162,7 @@ class TestOpenMCIntegration(unittest.TestCase):
 import sys
 sys.path.insert(0, {str(DEFAULT_OPENMC_PY)!r})
 import openmc
-u = openmc.AetherUniverse({str(REFL_H5M)!r}, universe_id=7, auto_geom_ids=True)
+u = openmc.AetherMCUniverse({str(REFL_H5M)!r}, universe_id=7, auto_geom_ids=True)
 g = openmc.Geometry(u)
 elem = g.to_xml_element()
 au = elem.find('aether_universe')

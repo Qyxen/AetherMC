@@ -107,7 +107,7 @@ flowchart LR
     )
     eng.export_amc("assembly.amc")
 
-    univ = aethermc.AetherUniverse("assembly.amc")
+    univ = openmc.AetherMCUniverse("assembly.amc")
     openmc.Geometry(univ).export_to_xml()
     ```
 
@@ -115,10 +115,9 @@ flowchart LR
 
     ```python
     import openmc
-    import aethermc
 
-    # Works directly with standard openmc.Geometry (zero MOAB/DAGMC)
-    univ = aethermc.AetherUniverse("tokamak_blanket.h5m")
+    # Works identically to openmc.DAGMCUniverse (zero MOAB/DAGMC)
+    univ = openmc.AetherMCUniverse("tokamak_blanket.h5m")
     openmc.Geometry(univ).export_to_xml()
     ```
 

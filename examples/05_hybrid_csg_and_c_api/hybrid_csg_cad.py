@@ -25,8 +25,8 @@ water.add_nuclide("O16", 1.0)
 
 openmc.Materials([fuel, water]).export_to_xml()
 
-# 3. Nest AetherUniverse directly inside a native OpenMC CSG cell + water reflector
-cad_univ = aethermc.AetherUniverse("fuel_sphere.amc", auto_geom_ids=True)
+# 3. Nest openmc.AetherMCUniverse directly inside a native OpenMC CSG cell + water reflector
+cad_univ = openmc.AetherMCUniverse("fuel_sphere.amc", auto_geom_ids=True)
 
 inner_box = -openmc.model.RectangularPrism(24.0, 24.0) & +openmc.ZPlane(-12.0) & -openmc.ZPlane(12.0)
 outer_box = (

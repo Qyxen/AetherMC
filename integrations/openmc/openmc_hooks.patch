@@ -115,7 +115,7 @@ index 6b41a93..c5438ca 100644
  
 +        # Add any AetherMC universes
 +        for e in elem.findall('aether_universe'):
-+            aether_univ = openmc.AetherUniverse.from_xml_element(e, mats)
++            aether_univ = openmc.AetherMCUniverse.from_xml_element(e, mats)
 +            universes[aether_univ.id] = aether_univ
 +
          # Dictionary that maps each universe to a list of cells/lattices that
@@ -126,7 +126,7 @@ index 6b41a93..c5438ca 100644
          # from the geometry and are needed for plotting.
          for universe in model.geometry.get_all_universes().values():
 -            if not isinstance(universe, openmc.DAGMCUniverse):
-+            if not isinstance(universe, (openmc.DAGMCUniverse, openmc.AetherUniverse)):
++            if not isinstance(universe, (openmc.DAGMCUniverse, openmc.AetherMCUniverse)):
                  continue
              for name in universe.material_names:
                  # if this name is already present in the model, skip it
@@ -139,7 +139,7 @@ index 2e46b22..0c67959 100644
              if geom_type and geom_type[()].decode() == 'dagmc':
                  universe = openmc.DAGMCUniverse.from_hdf5(group)
 +            elif geom_type and geom_type[()].decode() == 'aether':
-+                universe = openmc.AetherUniverse.from_hdf5(group)
++                universe = openmc.AetherMCUniverse.from_hdf5(group)
              else:
                  universe = openmc.Universe.from_hdf5(group, self._fast_cells)
              self._fast_universes[universe.id] = universe

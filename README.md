@@ -45,7 +45,7 @@ ctest --test-dir build_lib --output-on-failure
 
 ## Building OpenMC with Native AetherMC Support (Zero MOAB / Zero DAGMC)
 
-AetherMC pins official upstream OpenMC as a clean Git submodule at `contrib/openmc` and keeps all integration files (`GeometryType::AETHER`, `AetherUniverse`, `AetherCell`, `AetherSurface`, `openmc.AetherUniverse`, and a minimal hook patch) self-contained under `integrations/openmc/`.
+AetherMC pins official upstream OpenMC as a clean Git submodule at `contrib/openmc` and keeps all integration files (`GeometryType::AETHER`, `AetherUniverse`, `AetherCell`, `AetherSurface`, `openmc.AetherMCUniverse`, and a minimal hook patch) self-contained under `integrations/openmc/`.
 
 Build an AetherMC-enabled OpenMC binary with **zero MOAB, zero DAGMC, and zero Embree**:
 
@@ -67,18 +67,17 @@ ldd ./build/openmc/bin/openmc | grep -iE 'aether|moab|dagmc|embree'
 
 Optional flags for `./scripts/build_openmc.sh`:
 - `--install-prefix /path/to/prefix` — install OpenMC into a custom prefix.
-- `--install-python` — install the patched OpenMC Python API (with `openmc.AetherUniverse`) into the active Python environment.
+- `--install-python` — install the patched OpenMC Python API (with `openmc.AetherMCUniverse`) into the active Python environment.
 - `--with-dagmc` — optionally enable DAGMC alongside AetherMC (disabled by default).
 
-### Using `aethermc.AetherUniverse` in OpenMC (`.h5m` or `.stl` → `.amc`)
+### Using `openmc.AetherMCUniverse` in OpenMC (`.h5m` or `.stl` → `.amc`)
 
-Load an existing `.h5m` CAD file directly in OpenMC with zero MOAB/DAGMC (no manual XML required):
+Load an existing `.h5m` CAD file directly in OpenMC with zero MOAB/DAGMC (drop-in syntax matching `openmc.DAGMCUniverse`):
 
 ```python
 import openmc
-import aethermc
 
-univ = aethermc.AetherUniverse("tokamak_blanket.h5m")
+univ = openmc.AetherMCUniverse("tokamak_blanket.h5m")
 openmc.Geometry(univ).export_to_xml()
 ```
 
@@ -96,7 +95,7 @@ eng = aethermc.from_stl(
 )
 eng.export_amc("assembly.amc")
 
-univ = aethermc.AetherUniverse("assembly.amc")
+univ = openmc.AetherMCUniverse("assembly.amc")
 openmc.Geometry(univ).export_to_xml()
 ```
 

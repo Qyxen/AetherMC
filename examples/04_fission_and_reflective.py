@@ -2,7 +2,6 @@
 
 from pathlib import Path
 import openmc
-import aethermc
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 PWR_H5M = REPO_ROOT / "bench_models" / "pwr_assembly.h5m"
@@ -38,7 +37,7 @@ steel.add_element("Ni", 0.11)
 steel.set_density("g/cm3", 7.9)
 
 openmc.Materials([uo2, zirc, water, steel]).export_to_xml(pwr_dir / "materials.xml")
-openmc.Geometry(aethermc.AetherUniverse(PWR_H5M)).export_to_xml(pwr_dir / "geometry.xml")
+openmc.Geometry(openmc.AetherMCUniverse(PWR_H5M)).export_to_xml(pwr_dir / "geometry.xml")
 
 src = openmc.IndependentSource(
     space=openmc.stats.Box([-4.5, -4.5, -18.0], [4.5, 4.5, 18.0]),
@@ -74,7 +73,7 @@ mod.add_nuclide("O16", 1.0)
 mod.set_density("g/cm3", 1.0)
 
 openmc.Materials([fuel, mod]).export_to_xml(refl_dir / "materials.xml")
-openmc.Geometry(aethermc.AetherUniverse(REFL_H5M, auto_geom_ids=True)).export_to_xml(refl_dir / "geometry.xml")
+openmc.Geometry(openmc.AetherMCUniverse(REFL_H5M, auto_geom_ids=True)).export_to_xml(refl_dir / "geometry.xml")
 
 refl_settings = openmc.Settings()
 refl_settings.run_mode = "eigenvalue"

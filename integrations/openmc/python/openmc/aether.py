@@ -41,7 +41,7 @@ def _read_amc_metadata(filename: Path, length_multiplier: float = 1.0):
     return bbox, sorted(set(materials)), n_vols, n_surfs
 
 
-class AetherUniverse(openmc.UniverseBase):
+class AetherMCUniverse(openmc.UniverseBase):
     """A CAD geometry universe accelerated by AetherMC (.h5m or .amc).
 
     Parameters
@@ -228,7 +228,7 @@ class AetherUniverse(openmc.UniverseBase):
         return out
 
     def _partial_deepcopy(self):
-        clone = AetherUniverse(
+        clone = AetherMCUniverse(
             self.filename,
             name=self.name,
             auto_geom_ids=self.auto_geom_ids,
@@ -241,7 +241,7 @@ class AetherUniverse(openmc.UniverseBase):
         """Add a cell override to the AetherMC universe."""
         if not isinstance(cell, openmc.Cell):
             raise TypeError(
-                f'Unable to add cell to AetherUniverse ID="{self._id}" '
+                f'Unable to add cell to AetherMCUniverse ID="{self._id}" '
                 f'since "{cell}" is not a Cell'
             )
         if cell.id not in self._cells:
@@ -253,4 +253,8 @@ class AetherUniverse(openmc.UniverseBase):
             self._cells.pop(cell.id, None)
         else:
             self._cells.pop(cell, None)
+
+
+# Backwards-compatible alias
+AetherUniverse = AetherMCUniverse
 

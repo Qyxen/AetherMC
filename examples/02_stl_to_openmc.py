@@ -30,8 +30,8 @@ water.add_nuclide("O16", 1.0)
 
 openmc.Materials([fuel, water]).export_to_xml()
 
-# 3. Build OpenMC geometry directly with aethermc.AetherUniverse
-universe = aethermc.AetherUniverse("reflected_sphere.amc")
+# 3. Build OpenMC geometry directly with openmc.AetherMCUniverse
+universe = openmc.AetherMCUniverse("reflected_sphere.amc")
 openmc.Geometry(universe).export_to_xml()
 
 # 4. Define eigenvalue settings & point source

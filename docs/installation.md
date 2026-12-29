@@ -83,7 +83,7 @@ cd AetherMC
 
 1. Compiles `libaethermc.so` (with pure-HDF5 `.h5m` and `.amc` support) into `build/aethermc/`.
 2. Copies `contrib/openmc` into `build/openmc_src/`.
-3. Overlays `integrations/openmc/` (`GeometryType::AETHER`, `AetherUniverse`, `AetherCell`, `AetherSurface`, `openmc.AetherUniverse`) and applies `openmc_hooks.patch`.
+3. Overlays `integrations/openmc/` (`GeometryType::AETHER`, `AetherUniverse`, `AetherCell`, `AetherSurface`, `openmc.AetherMCUniverse`) and applies `openmc_hooks.patch`.
 4. Builds OpenMC in `build/openmc/` with `-DOPENMC_USE_AETHERMC=ON -DOPENMC_USE_DAGMC=OFF`.
 
 ### Build Script Options
@@ -93,7 +93,7 @@ cd AetherMC
 | `--jobs N` / `-j N` | Number of parallel compilation jobs (default: `nproc`). |
 | `--build-dir DIR` | Custom out-of-source build directory (default: `<repo>/build`). |
 | `--install-prefix DIR` | Run `cmake --install` into `DIR` after building. |
-| `--install-python` | Install the patched OpenMC Python package (including `openmc.AetherUniverse`) into the active Python environment. |
+| `--install-python` | Install the patched OpenMC Python package (including `openmc.AetherMCUniverse`) into the active Python environment. |
 | `--with-dagmc` | Also enable DAGMC alongside AetherMC (disabled by default). |
 | `--clean` | Remove staged OpenMC source and build directories before rebuilding. |
 
