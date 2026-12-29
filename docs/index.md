@@ -129,4 +129,5 @@ flowchart LR
 ## Where to Go Next
 
 - **[Installation](installation.md)** — Install the standalone Python package, build `libaethermc`, or compile zero-MOAB OpenMC with native AetherMC support.
+- **[Examples](examples/index.md)** — Runnable Python, `.stl`, fusion/fission OpenMC, hybrid CSG + CAD, and C API walkthroughs with verified outputs and cross-section visuals.
 - **[Benchmarks](benchmarks.md)** — Explore raw ray-tracing speedups, watertightness torture tests, and full continuous-energy OpenMC results.

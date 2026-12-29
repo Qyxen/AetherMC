@@ -68,4 +68,11 @@ extra_javascript:
 nav:
   - Home: index.md
   - Installation: installation.md
+  - Examples:
+      - Overview: examples/index.md
+      - "01 · Python Ray Tracing": examples/python_raytracing.md
+      - "02 · Pure STL → OpenMC": examples/stl_to_openmc.md
+      - "03 · Fusion Tokamak TBR": examples/tokamak_tbr.md
+      - "04 · PWR 7×7 & Reflective CAD": examples/fission_and_reflective.md
+      - "05 · Hybrid CSG + CAD & C API": examples/hybrid_and_c_api.md
   - Benchmarks: benchmarks.md
