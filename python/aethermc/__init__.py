@@ -38,8 +38,16 @@ def load(
     raise ValueError(f"Unsupported geometry format '{ext}' (supported: .amc, .h5m, .stl)")
 
 
+def __getattr__(name: str):
+    if name == "AetherUniverse":
+        from .openmc_universe import AetherUniverse
+        return AetherUniverse
+    raise AttributeError(f"module 'aethermc' has no attribute {name!r}")
+
+
 __all__ = [
     "__version__",
+    "AetherUniverse",
     "BoundaryCondition",
     "BuildStats",
     "Config",
