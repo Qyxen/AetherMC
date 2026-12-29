@@ -1,0 +1,195 @@
+"""Comprehensive standalone test suite for AetherMC (works with unittest or pytest, zero MOAB/DAGMC)."""
+
+from __future__ import annotations
+
+import os
+import tempfile
+import unittest
+from pathlib import Path
+
+import numpy as np
+
+import aethermc
+
+
+def _make_box(x0, x1, y0, y1, z0, z1, invert=False):
+    v = np.array(
+        [
+            [x0, y0, z0], [x1, y0, z0], [x1, y1, z0], [x0, y1, z0],
+            [x0, y0, z1], [x1, y0, z1], [x1, y1, z1], [x0, y1, z1],
+        ],
+        dtype=np.float64,
+    )
+    t = np.array(
+        [
+            [0, 2, 1], [0, 3, 2], [4, 5, 6], [4, 6, 7],
+            [0, 1, 5], [0, 5, 4], [2, 3, 7], [2, 7, 6],
+            [0, 4, 7], [0, 7, 3], [1, 2, 6], [1, 6, 5],
+        ],
+        dtype=np.int32,
+    )
+    if invert:
+        t = t[:, [0, 2, 1]]
+    return v, t
+
+
+def _make_uv_sphere(cx, cy, cz, r, n_lat=16, n_lon=24):
+    verts = [[cx, cy, cz + r]]
+    for il in range(1, n_lat):
+        phi = np.pi * il / n_lat
+        sp, cp = np.sin(phi), np.cos(phi)
+        for io in range(n_lon):
+            th = 2.0 * np.pi * io / n_lon
+            verts.append([cx + r * sp * np.cos(th), cy + r * sp * np.sin(th), cz + r * cp])
+    south = len(verts)
+    verts.append([cx, cy, cz - r])
+
+    tris = []
+    for io in range(n_lon):
+        j = (io + 1) % n_lon
+        tris.append([0, 1 + io, 1 + j])
+    for il in range(1, n_lat - 1):
+        r0 = 1 + (il - 1) * n_lon
+        r1 = 1 + il * n_lon
+        for io in range(n_lon):
+            j = (io + 1) % n_lon
+            tris.append([r0 + io, r1 + io, r1 + j])
+            tris.append([r0 + io, r1 + j, r0 + j])
+    last_ring = 1 + (n_lat - 2) * n_lon
+    for io in range(n_lon):
+        j = (io + 1) % n_lon
+        tris.append([south, last_ring + j, last_ring + io])
+    return np.asarray(verts, dtype=np.float64), np.asarray(tris, dtype=np.int32)
+
+
+def _write_ascii_stl(path: Path, verts: np.ndarray, tris: np.ndarray) -> None:
+    lines = ["solid aethermc_part"]
+    for i0, i1, i2 in tris:
+        lines.append("  facet normal 0 0 0")
+        lines.append("    outer loop")
+        for idx in (i0, i1, i2):
+            x, y, z = verts[idx]
+            lines.append(f"      vertex {x:.8f} {y:.8f} {z:.8f}")
+        lines.append("    endloop")
+        lines.append("  endfacet")
+    lines.append("endsolid aethermc_part")
+    path.write_text("\n".join(lines))
+
+
+class TestAetherMCCore(unittest.TestCase):
+    def test_convex_and_csdf_short_circuit(self):
+        v, t = _make_box(-2, 2, -2, 2, -2, 2)
+        vols = [
+            aethermc.VolumeInfo(0, 1, "fuel"),
+            aethermc.VolumeInfo(1, 2, "void", is_implicit_complement=True),
+        ]
+        surfs = [aethermc.SurfaceInfo(0, 1, 0, 1, aethermc.BoundaryCondition.VACUUM)]
+        with aethermc.Engine.from_arrays(v, t, np.zeros(len(t), dtype=np.int32), vols, surfs) as eng:
+            st = eng.stats()
+            self.assertEqual(st.num_convex_volumes, 1)
+            self.assertAlmostEqual(eng.measure_volume(0), 64.0, places=10)
+            self.assertAlmostEqual(eng.measure_area(0), 96.0, places=10)
+            self.assertEqual(eng.find_volume([0.5, -0.5, 0.2]), 0)
+            self.assertEqual(eng.find_volume([5.0, 0.0, 0.0]), 1)
+
+            h = eng.ray_fire(0, [0.0, 0.0, 0.0], [1.0, 0.0, 0.0])
+            self.assertAlmostEqual(h.dist, 2.0, places=12)
+            self.assertEqual(h.surf_idx, 0)
+            self.assertEqual(h.next_vol_idx, 1)
+
+            # Safe-sphere short-circuit
+            h_sc = eng.ray_fire(0, [0.0, 0.0, 0.0], [1.0, 0.0, 0.0], max_dist=1.0)
+            self.assertTrue(h_sc.short_circuited)
+            self.assertEqual(h_sc.surf_idx, -1)
+
+    def test_watertight_sphere_edge_and_vertex_torture(self):
+        v, t = _make_uv_sphere(0.0, 0.0, 0.0, 5.0, n_lat=20, n_lon=32)
+        vols = [
+            aethermc.VolumeInfo(0, 1, "pebble"),
+            aethermc.VolumeInfo(1, 2, "void", is_implicit_complement=True),
+        ]
+        surfs = [aethermc.SurfaceInfo(0, 1, 0, 1)]
+        with aethermc.Engine.from_arrays(v, t, np.zeros(len(t), dtype=np.int32), vols, surfs) as eng:
+            # Aim directly at every vertex and every edge midpoint from origin!
+            dirs_v = v / np.linalg.norm(v, axis=1, keepdims=True)
+            mids = 0.5 * (v[t[:, 0]] + v[t[:, 1]])
+            dirs_e = mids / np.linalg.norm(mids, axis=1, keepdims=True)
+            all_dirs = np.vstack([dirs_v, dirs_e])
+            orgs = np.zeros_like(all_dirs)
+            vol_ids = np.zeros(len(all_dirs), dtype=np.int32)
+            dists, surfs_hit, nexts, _ = eng.ray_fire_batch(vol_ids, orgs, all_dirs)
+            self.assertEqual(int(np.sum(surfs_hit < 0)), 0)
+            self.assertTrue(np.all(nexts == 1))
+            self.assertTrue(np.all((dists > 4.8) & (dists <= 5.0001)))
+
+
+class TestAetherMCSTL(unittest.TestCase):
+    def test_binary_ascii_stitching_and_graveyard(self):
+        with tempfile.TemporaryDirectory() as td:
+            td = Path(td)
+            # Inverted binary STL + touching ASCII STL
+            v1, t1 = _make_box(-1, 1, -1, 1, -1, 1, invert=True)
+            v2, t2 = _make_box(1, 3, -1, 1, -1, 1, invert=False)
+            p1, p2 = td / "fuel.stl", td / "refl.stl"
+            aethermc.write_stl_binary(p1, v1, t1)
+            _write_ascii_stl(p2, v2, t2)
+
+            with aethermc.from_stl({"uo2": p1, "graphite": p2}, auto_graveyard=True) as eng:
+                self.assertEqual(eng.num_volumes, 4)
+                self.assertAlmostEqual(eng.measure_volume(0), 8.0, places=5)
+                self.assertAlmostEqual(eng.measure_volume(1), 8.0, places=5)
+                # Shared interface at x = 1 must stitch directly into vol 1!
+                h = eng.ray_fire(0, [0.0, 0.0, 0.0], [1.0, 0.0, 0.0])
+                self.assertAlmostEqual(h.dist, 1.0, places=5)
+                self.assertEqual(h.next_vol_idx, 1)
+
+    def test_length_multiplier_and_load_dispatch(self):
+        with tempfile.TemporaryDirectory() as td:
+            p = Path(td) / "cube_mm.stl"
+            v, t = _make_box(-10, 10, -10, 10, -10, 10)
+            aethermc.write_stl_binary(p, v, t)
+            # Convert mm -> cm via length_multiplier=0.1
+            with aethermc.load(p, material="steel", length_multiplier=0.1) as eng:
+                self.assertAlmostEqual(eng.measure_volume(0), 8.0, places=5)
+                h = eng.ray_fire(0, [0.0, 0.0, 0.0], [0.0, 0.0, 1.0])
+                self.assertAlmostEqual(h.dist, 1.0, places=5)
+
+
+class TestAetherMCH5M(unittest.TestCase):
+    def test_optional_bench_h5m_models(self):
+        models_dir = Path(os.environ.get("AETHERMC_MODELS_DIR", Path(__file__).resolve().parent.parent / "bench_models"))
+        h5m_files = sorted(models_dir.glob("*.h5m")) if models_dir.is_dir() else []
+        if not h5m_files:
+            self.skipTest("No generated .h5m benchmark models found in bench_models/")
+
+        rng = np.random.default_rng(123)
+        for fp in h5m_files:
+            with aethermc.from_h5m(fp) as eng:
+                st = eng.stats()
+                self.assertGreater(st.num_volumes, 0)
+                self.assertGreater(st.num_unique_tris, 0)
+                # Verify 5,000 random interior rays have zero misses
+                bmins, bmaxs = [], []
+                for v in eng.volumes:
+                    if not v.is_implicit_complement and not v.is_graveyard:
+                        mn, mx = eng.volume_bbox(v.vol_idx)
+                        if np.all(np.isfinite(mn)):
+                            bmins.append(mn); bmaxs.append(mx)
+                gmin, gmax = np.min(bmins, axis=0), np.max(bmaxs, axis=0)
+                pts = rng.uniform(gmin, gmax, size=(5000, 3))
+                mu = rng.uniform(-1.0, 1.0, size=5000)
+                phi = rng.uniform(0.0, 2.0 * np.pi, size=5000)
+                s = np.sqrt(np.maximum(0.0, 1.0 - mu * mu))
+                dirs = np.column_stack([s * np.cos(phi), s * np.sin(phi), mu])
+                vols = eng.find_volume_batch(pts, dirs)
+                valid = (vols >= 0) & np.array([
+                    not eng.volumes[v].is_implicit_complement and not eng.volumes[v].is_graveyard
+                    for v in vols
+                ])
+                dists, surfs, _, _ = eng.ray_fire_batch(vols[valid], pts[valid], dirs[valid])
+                self.assertEqual(int(np.sum(surfs < 0)), 0, f"Missed ray in {fp.name}")
+                self.assertTrue(np.all(np.isfinite(dists)))
+
+
+if __name__ == "__main__":
+    unittest.main()
