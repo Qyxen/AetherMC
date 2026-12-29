@@ -2,7 +2,7 @@
 
 **AetherMC** (*Adaptive Exact Topological Hierarchy with Explicit Radii*) is a standalone, zero-MOAB, zero-DAGMC, watertight CAD geometry engine designed for high-performance Monte Carlo neutron and photon transport (including native OpenMC integration).
 
-**Documentation:** [Online Docs](https://qyxen.github.io/AetherMC/) · [Home](docs/index.rst) · [Installation](docs/installation.rst) · [Benchmarks](docs/benchmarks.rst)
+**Documentation:** [Online Docs](https://qyxen.github.io/AetherMC/) · [Home](docs/index.md) · [Installation](docs/installation.md) · [Benchmarks](docs/benchmarks.md)
 
 It natively loads **`.h5m`** (via pure HDF5 — **no MOAB, DAGMC, or Embree required**), **binary/ASCII `.stl`** CAD assemblies (with automatic vertex welding and conformal shared-face stitching), and compact **`.amc`** binary containers.
 
