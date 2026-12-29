@@ -1,0 +1,38 @@
+# Build directories and compiled artifacts
+build/
+build_*/
+*.o
+*.obj
+*.so
+*.so.*
+*.a
+*.dylib
+*.dll
+*.exe
+
+# Benchmark outputs and generated mesh/HDF5 files
+bench_models/
+openmc_bench_runs/
+*.h5
+*.h5m
+*.vtk
+*.exo
+*.xml
+*.out
+
+# Python packaging & caches
+__pycache__/
+*.py[cod]
+*.egg-info/
+.eggs/
+dist/
+wheels/
+.pytest_cache/
+.mypy_cache/
+
+# IDE & OS files
+.vscode/
+.idea/
+*.swp
+*.swo
+.DS_Store
