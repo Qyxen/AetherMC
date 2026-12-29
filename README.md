@@ -1,8 +1,8 @@
 # AetherMC
 
-**AetherMC** (*Adaptive Exact Topological Hierarchy with Explicit Radii*) is a standalone, zero-dependency, watertight CAD geometry engine designed for high-performance Monte Carlo neutron and photon transport (such as OpenMC).
+**AetherMC** (*Adaptive Exact Topological Hierarchy with Explicit Radii*) is a standalone, zero-MOAB, zero-DAGMC, watertight CAD geometry engine designed for high-performance Monte Carlo neutron and photon transport (including native OpenMC integration).
 
-It natively loads both **`.h5m`** (via pure HDF5 — **no MOAB, DAGMC, or Embree required**) and **binary/ASCII `.stl`** CAD assemblies with automatic vertex welding and conformal shared-face stitching.
+It natively loads **`.h5m`** (via pure HDF5 — **no MOAB, DAGMC, or Embree required**), **binary/ASCII `.stl`** CAD assemblies (with automatic vertex welding and conformal shared-face stitching), and compact **`.amc`** binary containers.
 
 ---
 
@@ -18,38 +18,104 @@ It natively loads both **`.h5m`** (via pure HDF5 — **no MOAB, DAGMC, or Embree
    - Automatically detects strictly convex CAD volumes ($\le 24$ planes) and evaluates exit distances via a division-free AVX-512 FP64 half-space solver (`PlanePack8`).
 4. **Pre-Compiled Flat Topology & $O(1)$ Global `find_volume()`**:
    - Bakes `surf_idx`, `next_vol_idx`, and unit normals directly into leaf packets; accelerates global volume lookup via $O(1)$ CSDF + single-ray Global BVH8.
-5. **Zero External C++ Dependencies**:
-   - Pure C++17 + OpenMP + AVX-512/AVX2/portable SIMD. No MOAB, DAGMC, or Embree dependency.
+5. **Zero MOAB / Zero DAGMC / Zero Embree**:
+   - Pure C++17 + OpenMP + AVX-512/AVX2/portable SIMD + optional HDF5 C library for direct `.h5m` loading.
 
 ---
 
-## Installation
+## Installation (Standalone Python & C++)
 
 ```bash
-git clone https://github.com/approx-infinity/AetherMC.git
+git clone --recursive https://github.com/approx-infinity/AetherMC.git
 cd AetherMC
 pip install -e .
 ```
 
-Optional C++ shared library build via CMake:
+Optional standalone C++ shared library build via CMake:
 
 ```bash
-cmake -S . -B build -G Ninja
-cmake --build build -j
-ctest --test-dir build --output-on-failure
+cmake -S . -B build_lib
+cmake --build build_lib -j
+ctest --test-dir build_lib --output-on-failure
 ```
 
 ---
 
-## Quick Start (Python)
+## Building OpenMC with Native AetherMC Support (Zero MOAB / Zero DAGMC)
 
-### Load a DAGMC `.h5m` file directly (zero MOAB/DAGMC!)
+AetherMC pins official upstream OpenMC as a clean Git submodule at `contrib/openmc` and keeps all integration files (`GeometryType::AETHER`, `AetherUniverse`, `AetherCell`, `AetherSurface`, `openmc.AetherUniverse`, and a minimal hook patch) self-contained under `integrations/openmc/`.
+
+Build an AetherMC-enabled OpenMC binary with **zero MOAB, zero DAGMC, and zero Embree**:
+
+```bash
+git submodule update --init --recursive
+./scripts/build_openmc.sh --jobs $(nproc)
+```
+
+Verify the resulting binary:
+
+```bash
+./build/openmc/bin/openmc --version
+# DAGMC support:         no
+# AetherMC support:      yes
+
+ldd ./build/openmc/bin/openmc | grep -iE 'aether|moab|dagmc|embree'
+# libaethermc.so => .../build/aethermc/libaethermc.so
+```
+
+Optional flags for `./scripts/build_openmc.sh`:
+- `--install-prefix /path/to/prefix` — install OpenMC into a custom prefix.
+- `--install-python` — install the patched OpenMC Python API (with `openmc.AetherUniverse`) into the active Python environment.
+- `--with-dagmc` — optionally enable DAGMC alongside AetherMC (disabled by default).
+
+### Using `<aether_universe>` in OpenMC (`.h5m` or `.stl` → `.amc`)
+
+Load an existing `.h5m` CAD file directly in OpenMC with zero MOAB/DAGMC:
+
+```xml
+<geometry>
+  <aether_universe id="1" filename="tokamak_blanket.h5m" />
+</geometry>
+```
+
+Or assemble multi-part `.stl` files in Python, export a compact `.amc` binary, and run directly in zero-MOAB OpenMC:
 
 ```python
-import numpy as np
 import aethermc
 
-eng = aethermc.from_h5m("tokamak_blanket.h5m")
+eng = aethermc.from_stl(
+    {"uo2": "fuel.stl", "zircaloy": "clad.stl", "water": "moderator.stl"},
+    length_multiplier=0.1,  # e.g., mm -> cm
+    auto_orient=True,
+    auto_graveyard=True,
+)
+eng.export_amc("assembly.amc")
+```
+
+```xml
+<geometry>
+  <aether_universe id="1" filename="assembly.amc" />
+</geometry>
+```
+
+With the OpenMC Python API (`--install-python`):
+
+```python
+import openmc
+
+univ = openmc.AetherUniverse("assembly.amc")
+geom = openmc.Geometry(root=univ)
+geom.export_to_xml()
+```
+
+---
+
+## Quick Start (Standalone Python Ray-Tracing)
+
+```python
+import aethermc
+
+eng = aethermc.load("tokamak_blanket.h5m")  # supports .h5m, .amc, .stl
 print(eng.stats())
 
 vol = eng.find_volume([620.0, 0.0, 0.0])
@@ -60,28 +126,26 @@ print(f"dist={hit.dist:.6f} cm, surf={hit.surf_idx}, next_vol={hit.next_vol_idx}
 dists, surfs, next_vols, tri_ids = eng.ray_fire_batch(vol_ids, origins, directions, max_dists)
 ```
 
-### Load a multi-part `.stl` CAD assembly (binary or ASCII)
+---
 
-```python
-import aethermc
+## Repository Layout
 
-eng = aethermc.from_stl(
-    {
-        "uo2": "fuel.stl",
-        "zircaloy": "clad.stl",
-        "water": "moderator.stl",
-    },
-    length_multiplier=0.1,  # e.g., convert mm -> cm
-    auto_orient=True,       # auto-fix inverted STL normals
-    auto_graveyard=True,    # auto-generate enclosing vacuum graveyard
-)
+```text
+AetherMC/
+├── include/aethermc/          # C++17 core & C ABI headers (aethermc.hpp, aethermc_c.h)
+├── src/                       # Core engine, C ABI, pure-HDF5 .h5m & .amc I/O
+├── python/aethermc/           # Standalone pip-installable Python package (.h5m, .stl, .amc)
+├── contrib/openmc/            # Pinned upstream OpenMC Git submodule (unmodified)
+├── integrations/openmc/       # Standalone OpenMC GeometryType::AETHER integration & hooks patch
+├── scripts/build_openmc.sh    # One-command zero-MOAB OpenMC + AetherMC builder
+└── tests/                     # C++, Python API, benchmark, and OpenMC integration tests
 ```
 
 ---
 
 ## Verified Benchmark Results
 
-Hardware: AMD Ryzen 7 8745H (8C/16T Zen 4, AVX-512), GCC 15.2, OpenMC continuous-energy ENDF/B-VIII.0, Intel Embree 4.4.0.
+Hardware: AMD Ryzen 7 8745H (8C/16T Zen 4, AVX-512), GCC 15.2, OpenMC 0.16.0 continuous-energy ENDF/B-VIII.0, Intel Embree 4.4.0.
 
 ### Raw Ray-Tracing Throughput & Exactness
 
@@ -96,18 +160,22 @@ Hardware: AMD Ryzen 7 8745H (8C/16T Zen 4, AVX-512), GCC 15.2, OpenMC continuous
 
 ### Full End-to-End OpenMC Continuous-Energy ENDF/B-VIII.0 Simulations (16 Threads)
 
-| OpenMC Simulation | MOAB DAGMC | Double-Down (Embree 4.4) | AetherMC | Speedup (vs DAGMC / vs DD) | Physics Check (0 lost) |
+| OpenMC Simulation | MOAB DAGMC | Double-Down (Embree 4.4) | AetherMC (Zero-MOAB) | Speedup (vs DAGMC / vs DD) | Physics Check (0 lost) |
 |---|---:|---:|---:|---:|---|
-| **ITER D-Torus Tokamak** (14.1 MeV D-T, TBR) | 4,793 p/s | 51,154 p/s | **85,717 p/s** | **17.88× / 1.68×** | TBR = `0.68144 ± 0.00216` (identical) |
-| **Pebble-Bed HTGR** (Eigenvalue $k_{\text{eff}}$) | 18,374 p/s | 152,011 p/s | **280,521 p/s** | **15.27× / 1.85×** | $k_{\text{eff}}$ = `0.47414 ± 0.00158` (identical) |
-| **PWR 7×7 Assembly** (Eigenvalue $k_{\text{eff}}$) | 67,045 p/s | 264,928 p/s | **419,341 p/s** | **6.25× / 1.58×** | $k_{\text{eff}}$ = `0.15426 ± 0.00066` (identical) |
+| **ITER D-Torus Tokamak** (14.1 MeV D-T, TBR) | 4,793 p/s | 51,154 p/s | **95,516 p/s** | **19.93× / 1.87×** | TBR = `0.68144 ± 0.00216` (exact match) |
+| **Pebble-Bed HTGR** (Eigenvalue $k_{\text{eff}}$) | 18,374 p/s | 152,011 p/s | **280,521 p/s** | **15.27× / 1.85×** | $k_{\text{eff}}$ = `0.47414 ± 0.00158` (exact match) |
+| **PWR 7×7 Assembly** (Eigenvalue $k_{\text{eff}}$) | 67,045 p/s | 264,928 p/s | **419,341 p/s** | **6.25× / 1.58×** | $k_{\text{eff}}$ = `0.15426 ± 0.00066` (exact match) |
 | *Native Analytic OpenMC CSG Reference (PWR 7×7)* | — | — | *411,606 p/s* | *AetherMC = **1.02×** of CSG* | $k_{\text{eff}}$ = `0.15283 ± 0.00102` |
-| **OpenMC Reflective DAGMC Test** (`refl/dagmc.h5m`) | — | 168,050 p/s | **296,356 p/s** | **— / 1.76×** | $k_{\text{eff}}$ = `1.38984 ± 0.00193` (identical) |
+| **OpenMC Reflective Test** (`refl/dagmc.h5m`) | — | 168,050 p/s | **317,386 p/s** | **— / 1.89×** | $k_{\text{eff}}$ = `1.39454 ± 0.00225` (0 lost) |
 
 ---
 
 ## Running Tests
 
 ```bash
+# Standalone Python API tests (.h5m, .stl, .amc, watertightness)
 python -m unittest discover -s tests -p "test_python_api.py" -v
+
+# End-to-end zero-MOAB OpenMC integration tests (requires ./scripts/build_openmc.sh)
+OPENMC_CROSS_SECTIONS=/path/to/cross_sections.xml python tests/test_openmc_integration.py
 ```
