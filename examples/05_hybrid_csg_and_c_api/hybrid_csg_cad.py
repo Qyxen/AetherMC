@@ -13,41 +13,31 @@ eng = aethermc.from_stl({"fuel": STL_PATH}, auto_orient=True, auto_graveyard=Fal
 eng.export_amc("fuel_sphere.amc")
 
 # 2. Define materials
-fuel = openmc.Material(material_id=1, name="fuel")
+fuel = openmc.Material(name="fuel")
 fuel.set_density("g/cm3", 18.74)
 fuel.add_nuclide("U235", 0.935)
 fuel.add_nuclide("U238", 0.065)
 
-water = openmc.Material(material_id=2, name="water")
+water = openmc.Material(name="water")
 water.set_density("g/cm3", 1.0)
 water.add_nuclide("H1", 2.0)
 water.add_nuclide("O16", 1.0)
 
 openmc.Materials([fuel, water]).export_to_xml()
 
-# 3. Nest <aether_universe> inside a native OpenMC CSG box surrounded by a CSG water reflector
-Path("geometry.xml").write_text("""<?xml version="1.0" encoding="utf-8"?>
-<geometry>
-  <surface id="1"  type="x-plane" coeffs="-12.0" />
-  <surface id="2"  type="x-plane" coeffs="12.0" />
-  <surface id="3"  type="y-plane" coeffs="-12.0" />
-  <surface id="4"  type="y-plane" coeffs="12.0" />
-  <surface id="5"  type="z-plane" coeffs="-12.0" />
-  <surface id="6"  type="z-plane" coeffs="12.0" />
+# 3. Nest AetherUniverse directly inside a native OpenMC CSG cell + water reflector
+cad_univ = aethermc.AetherUniverse("fuel_sphere.amc", auto_geom_ids=True)
 
-  <surface id="11" type="x-plane" coeffs="-18.0" boundary="vacuum" />
-  <surface id="12" type="x-plane" coeffs="18.0"  boundary="vacuum" />
-  <surface id="13" type="y-plane" coeffs="-18.0" boundary="vacuum" />
-  <surface id="14" type="y-plane" coeffs="18.0"  boundary="vacuum" />
-  <surface id="15" type="z-plane" coeffs="-18.0" boundary="vacuum" />
-  <surface id="16" type="z-plane" coeffs="18.0"  boundary="vacuum" />
+inner_box = -openmc.model.RectangularPrism(24.0, 24.0) & +openmc.ZPlane(-12.0) & -openmc.ZPlane(12.0)
+outer_box = (
+    -openmc.model.RectangularPrism(36.0, 36.0, boundary_type="vacuum")
+    & +openmc.ZPlane(-18.0, boundary_type="vacuum")
+    & -openmc.ZPlane(18.0, boundary_type="vacuum")
+)
 
-  <aether_universe id="10" filename="fuel_sphere.amc" auto_geom_ids="true" />
-
-  <cell id="100" universe="0" fill="10" region="1 -2 3 -4 5 -6" />
-  <cell id="101" universe="0" material="2" region="(11 -12 13 -14 15 -16) ~(1 -2 3 -4 5 -6)" />
-</geometry>
-""")
+cad_cell = openmc.Cell(fill=cad_univ, region=inner_box)
+refl_cell = openmc.Cell(fill=water, region=outer_box & ~inner_box)
+openmc.Geometry([cad_cell, refl_cell]).export_to_xml()
 
 # 4. Eigenvalue settings
 settings = openmc.Settings()

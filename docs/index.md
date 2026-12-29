@@ -96,6 +96,7 @@ flowchart LR
 === "STL Assembly → OpenMC"
 
     ```python
+    import openmc
     import aethermc
 
     eng = aethermc.from_stl(
@@ -105,23 +106,20 @@ flowchart LR
         auto_graveyard=True,
     )
     eng.export_amc("assembly.amc")
+
+    univ = aethermc.AetherUniverse("assembly.amc")
+    openmc.Geometry(univ).export_to_xml()
     ```
 
-    ```xml
-    <!-- geometry.xml for zero-MOAB OpenMC -->
-    <geometry>
-      <aether_universe id="1" filename="assembly.amc" />
-    </geometry>
-    ```
-
-=== "OpenMC Python API"
+=== "OpenMC Direct `.h5m`"
 
     ```python
     import openmc
+    import aethermc
 
-    univ = openmc.AetherUniverse("assembly.amc")
-    geom = openmc.Geometry(root=univ)
-    geom.export_to_xml()
+    # Works directly with standard openmc.Geometry (zero MOAB/DAGMC)
+    univ = aethermc.AetherUniverse("tokamak_blanket.h5m")
+    openmc.Geometry(univ).export_to_xml()
     ```
 
 ---

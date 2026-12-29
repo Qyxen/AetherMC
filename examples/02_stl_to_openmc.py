@@ -8,7 +8,7 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 STL_DIR = REPO_ROOT / "examples" / "data" / "reflected_sphere"
 OPENMC_BIN = REPO_ROOT / "build" / "openmc" / "bin" / "openmc"
 
-# 1. Load pre-generated binary STL parts, stitch shared faces, add vacuum graveyard, export .amc
+# 1. Load binary STL parts, stitch shared faces, add vacuum graveyard, export .amc
 eng = aethermc.from_stl(
     {"fuel": STL_DIR / "fuel.stl", "water": STL_DIR / "water.stl"},
     auto_orient=True,
@@ -30,13 +30,9 @@ water.add_nuclide("O16", 1.0)
 
 openmc.Materials([fuel, water]).export_to_xml()
 
-# 3. Write <aether_universe> geometry pointing to the .amc file
-Path("geometry.xml").write_text(
-    '<?xml version="1.0" encoding="utf-8"?>\n'
-    '<geometry>\n'
-    '  <aether_universe id="1" filename="reflected_sphere.amc" />\n'
-    '</geometry>\n'
-)
+# 3. Build OpenMC geometry directly with aethermc.AetherUniverse
+universe = aethermc.AetherUniverse("reflected_sphere.amc")
+openmc.Geometry(universe).export_to_xml()
 
 # 4. Define eigenvalue settings & point source
 settings = openmc.Settings()

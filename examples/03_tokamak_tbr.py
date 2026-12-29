@@ -3,6 +3,7 @@
 from pathlib import Path
 import numpy as np
 import openmc
+import aethermc
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 H5M_PATH = REPO_ROOT / "bench_models" / "tokamak_blanket.h5m"
@@ -27,13 +28,9 @@ steel.set_density("g/cm3", 7.9)
 
 openmc.Materials([tungsten, lipb, steel]).export_to_xml()
 
-# 2. Load the .h5m tokamak model via pure-HDF5 <aether_universe> (zero MOAB/DAGMC)
-Path("geometry.xml").write_text(
-    '<?xml version="1.0" encoding="utf-8"?>\n'
-    '<geometry>\n'
-    f'  <aether_universe id="1" filename="{H5M_PATH}" />\n'
-    '</geometry>\n'
-)
+# 2. Load the .h5m tokamak model via aethermc.AetherUniverse (zero MOAB/DAGMC)
+universe = aethermc.AetherUniverse(H5M_PATH)
+openmc.Geometry(universe).export_to_xml()
 
 # 3. 14.1 MeV D-T toroidal plasma ring source at R = 620 cm, Z = 0 cm
 source = openmc.IndependentSource()

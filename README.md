@@ -70,19 +70,22 @@ Optional flags for `./scripts/build_openmc.sh`:
 - `--install-python` — install the patched OpenMC Python API (with `openmc.AetherUniverse`) into the active Python environment.
 - `--with-dagmc` — optionally enable DAGMC alongside AetherMC (disabled by default).
 
-### Using `<aether_universe>` in OpenMC (`.h5m` or `.stl` → `.amc`)
+### Using `aethermc.AetherUniverse` in OpenMC (`.h5m` or `.stl` → `.amc`)
 
-Load an existing `.h5m` CAD file directly in OpenMC with zero MOAB/DAGMC:
+Load an existing `.h5m` CAD file directly in OpenMC with zero MOAB/DAGMC (no manual XML required):
 
-```xml
-<geometry>
-  <aether_universe id="1" filename="tokamak_blanket.h5m" />
-</geometry>
+```python
+import openmc
+import aethermc
+
+univ = aethermc.AetherUniverse("tokamak_blanket.h5m")
+openmc.Geometry(univ).export_to_xml()
 ```
 
 Or assemble multi-part `.stl` files in Python, export a compact `.amc` binary, and run directly in zero-MOAB OpenMC:
 
 ```python
+import openmc
 import aethermc
 
 eng = aethermc.from_stl(
@@ -92,22 +95,9 @@ eng = aethermc.from_stl(
     auto_graveyard=True,
 )
 eng.export_amc("assembly.amc")
-```
 
-```xml
-<geometry>
-  <aether_universe id="1" filename="assembly.amc" />
-</geometry>
-```
-
-With the OpenMC Python API (`--install-python`):
-
-```python
-import openmc
-
-univ = openmc.AetherUniverse("assembly.amc")
-geom = openmc.Geometry(root=univ)
-geom.export_to_xml()
+univ = aethermc.AetherUniverse("assembly.amc")
+openmc.Geometry(univ).export_to_xml()
 ```
 
 ---
