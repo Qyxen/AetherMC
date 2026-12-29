@@ -1,0 +1,460 @@
+#!/usr/bin/env python3
+"""End-to-end integration tests for OpenMC built with native AetherMC support.
+
+Zero MOAB, zero DAGMC, zero hardcoded system paths.
+Configure via CLI flags or environment variables:
+  - AETHERMC_OPENMC_BIN   (default: <repo>/build/openmc/bin/openmc)
+  - AETHERMC_MODELS_DIR   (default: <repo>/bench_models)
+  - OPENMC_CROSS_SECTIONS (required for continuous-energy transport tests)
+"""
+
+from __future__ import annotations
+
+import argparse
+import os
+from pathlib import Path
+import re
+import struct
+import subprocess
+import sys
+import tempfile
+import unittest
+
+import numpy as np
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+DEFAULT_OPENMC_BIN = REPO_ROOT / "build" / "openmc" / "bin" / "openmc"
+DEFAULT_OPENMC_PY = REPO_ROOT / "build" / "openmc_src"
+DEFAULT_MODELS_DIR = REPO_ROOT / "bench_models"
+REFL_H5M = REPO_ROOT / "contrib" / "openmc" / "tests" / "regression_tests" / "dagmc" / "refl" / "dagmc.h5m"
+
+
+def _write_binary_stl(path: Path, tris: np.ndarray) -> None:
+    """Write an (N, 3, 3) triangle array to a binary STL file."""
+    n = tris.shape[0]
+    with open(path, "wb") as f:
+        f.write(b"AetherMC test STL".ljust(80, b"\x00"))
+        f.write(struct.pack("<I", n))
+        for t in tris:
+            e1 = t[1] - t[0]
+            e2 = t[2] - t[0]
+            nrm = np.cross(e1, e2)
+            ln = np.linalg.norm(nrm)
+            if ln > 0.0:
+                nrm = nrm / ln
+            f.write(struct.pack("<3f", *nrm.astype(np.float32)))
+            for v in t:
+                f.write(struct.pack("<3f", *v.astype(np.float32)))
+            f.write(struct.pack("<H", 0))
+
+
+def _icosphere_tris(radius: float, subdivisions: int = 3) -> np.ndarray:
+    """Generate a watertight outward-oriented triangulated sphere of radius R."""
+    phi = (1.0 + np.sqrt(5.0)) / 2.0
+    verts = np.array([
+        [-1, phi, 0], [1, phi, 0], [-1, -phi, 0], [1, -phi, 0],
+        [0, -1, phi], [0, 1, phi], [0, -1, -phi], [0, 1, -phi],
+        [phi, 0, -1], [phi, 0, 1], [-phi, 0, -1], [-phi, 0, 1],
+    ], dtype=np.float64)
+    verts /= np.linalg.norm(verts, axis=1, keepdims=True)
+    faces = [
+        (0, 11, 5), (0, 5, 1), (0, 1, 7), (0, 7, 10), (0, 10, 11),
+        (1, 5, 9), (5, 11, 4), (11, 10, 2), (10, 7, 6), (7, 1, 8),
+        (3, 9, 4), (3, 4, 2), (3, 2, 6), (3, 6, 8), (3, 8, 9),
+        (4, 9, 5), (2, 4, 11), (6, 2, 10), (8, 6, 7), (9, 8, 1),
+    ]
+    vlist = verts.tolist()
+    for _ in range(subdivisions):
+        mid_cache: dict[tuple[int, int], int] = {}
+
+        def mid(a: int, b: int) -> int:
+            key = (min(a, b), max(a, b))
+            if key not in mid_cache:
+                p = 0.5 * (np.array(vlist[a]) + np.array(vlist[b]))
+                p /= np.linalg.norm(p)
+                mid_cache[key] = len(vlist)
+                vlist.append(p.tolist())
+            return mid_cache[key]
+
+        new_faces = []
+        for a, b, c in faces:
+            ab, bc, ca = mid(a, b), mid(b, c), mid(c, a)
+            new_faces.extend([(a, ab, ca), (b, bc, ab), (c, ca, bc), (ab, bc, ca)])
+        faces = new_faces
+
+    v_arr = np.asarray(vlist, dtype=np.float64) * radius
+    tris = np.empty((len(faces), 3, 3), dtype=np.float64)
+    for i, (a, b, c) in enumerate(faces):
+        t = v_arr[[a, b, c]]
+        # Ensure outward orientation
+        if np.dot(np.cross(t[1] - t[0], t[2] - t[0]), t.mean(axis=0)) < 0.0:
+            t = t[[0, 2, 1]]
+        tris[i] = t
+    return tris
+
+
+def _run_openmc(openmc_bin: Path, run_dir: Path, threads: int = 8) -> tuple[str, float | None, float | None, float | None]:
+    env = os.environ.copy()
+    env["OMP_NUM_THREADS"] = str(threads)
+    res = subprocess.run(
+        [str(openmc_bin), "-s", str(threads)],
+        cwd=run_dir,
+        env=env,
+        capture_output=True,
+        text=True,
+    )
+    out = res.stdout + "\n" + res.stderr
+    if res.returncode != 0:
+        raise AssertionError(f"OpenMC failed (rc={res.returncode}):\n{out}")
+
+    keff, keff_err, rate = None, None, None
+    m_k = re.search(r"Combined k-effective\s*=\s*([0-9.]+)\s*\+/-\s*([0-9.]+)", out)
+    if m_k:
+        keff, keff_err = float(m_k.group(1)), float(m_k.group(2))
+    m_r = re.search(r"Calculation Rate \(active\)\s*=\s*([0-9.eE+-]+)\s*particles/second", out)
+    if m_r:
+        rate = float(m_r.group(1))
+    return out, keff, keff_err, rate
+
+
+class TestOpenMCIntegration(unittest.TestCase):
+    openmc_bin: Path = DEFAULT_OPENMC_BIN
+    models_dir: Path = DEFAULT_MODELS_DIR
+    threads: int = min(16, os.cpu_count() or 4)
+
+    @classmethod
+    def setUpClass(cls):
+        env_bin = os.environ.get("AETHERMC_OPENMC_BIN")
+        if env_bin:
+            cls.openmc_bin = Path(env_bin)
+        env_models = os.environ.get("AETHERMC_MODELS_DIR")
+        if env_models:
+            cls.models_dir = Path(env_models)
+        if not cls.openmc_bin.exists():
+            raise unittest.SkipTest(
+                f"OpenMC binary not found at {cls.openmc_bin}; run ./scripts/build_openmc.sh first."
+            )
+
+    def test_01_version_and_zero_moab_linkage(self):
+        ver = subprocess.run(
+            [str(self.openmc_bin), "--version"],
+            capture_output=True,
+            text=True,
+            check=True,
+        ).stdout
+        self.assertIn("AetherMC support:      yes", ver)
+        self.assertIn("DAGMC support:         no", ver)
+
+        ldd_out = subprocess.run(
+            ["ldd", str(self.openmc_bin)],
+            capture_output=True,
+            text=True,
+            check=True,
+        ).stdout.lower()
+        self.assertIn("libaethermc", ldd_out)
+        for forbidden in ("libmoab", "libdagmc", "libembree", "libdd"):
+            self.assertNotIn(forbidden, ldd_out, f"Unexpected dependency {forbidden} linked!")
+
+    def test_02_python_aether_universe_xml(self):
+        if not (DEFAULT_OPENMC_PY / "openmc" / "aether.py").exists():
+            self.skipTest("Staged OpenMC Python source not present")
+        code = f"""
+import sys
+sys.path.insert(0, {str(DEFAULT_OPENMC_PY)!r})
+import openmc
+u = openmc.AetherUniverse({str(REFL_H5M)!r}, universe_id=7, auto_geom_ids=True)
+g = openmc.Geometry(u)
+elem = g.to_xml_element()
+au = elem.find('aether_universe')
+assert au is not None and au.get('id') == '7' and au.get('auto_geom_ids') == 'true'
+assert 'fuel' in u.material_names
+print('PY_OK', u.material_names, u.bounding_box)
+"""
+        res = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertIn("PY_OK", res.stdout)
+
+    def test_03_stl_to_amc_vs_analytic_csg(self):
+        """Pure STL -> .amc -> zero-MOAB OpenMC verified against analytic CSG!"""
+        if not os.environ.get("OPENMC_CROSS_SECTIONS"):
+            self.skipTest("OPENMC_CROSS_SECTIONS not set")
+
+        import aethermc
+
+        r_fuel = 12.0
+        r_refl = 20.0
+        mats_xml = """<?xml version='1.0' encoding='utf-8'?>
+<materials>
+  <material id="1" name="fuel">
+    <density units="g/cm3" value="18.74"/>
+    <nuclide ao="0.935" name="U235"/>
+    <nuclide ao="0.065" name="U238"/>
+  </material>
+  <material id="2" name="water">
+    <density units="g/cm3" value="1.0"/>
+    <nuclide ao="2.0" name="H1"/>
+    <nuclide ao="1.0" name="O16"/>
+  </material>
+</materials>
+"""
+        settings_xml = """<?xml version='1.0' encoding='utf-8'?>
+<settings>
+  <run_mode>eigenvalue</run_mode>
+  <particles>4000</particles>
+  <batches>25</batches>
+  <inactive>5</inactive>
+  <seed>42</seed>
+  <source strength="1.0">
+    <space type="point"><parameters>0 0 0</parameters></space>
+  </source>
+</settings>
+"""
+        with tempfile.TemporaryDirectory() as td:
+            td_path = Path(td)
+            # Build STL assembly (inner fuel sphere + outer water reflector box)
+            fuel_stl = td_path / "fuel.stl"
+            refl_stl = td_path / "water.stl"
+            _write_binary_stl(fuel_stl, _icosphere_tris(r_fuel, subdivisions=3))
+            # Outer water shell = outer sphere + inverted inner cavity so both parts are watertight
+            outer_tris = _icosphere_tris(r_refl, subdivisions=3)
+            inner_cavity = _icosphere_tris(r_fuel, subdivisions=3)[:, [0, 2, 1], :]
+            _write_binary_stl(refl_stl, np.concatenate([outer_tris, inner_cavity], axis=0))
+
+            eng = aethermc.from_stl(
+                [("fuel", str(fuel_stl)), ("water", str(refl_stl))],
+                auto_graveyard=True,
+                graveyard_padding=5.0,
+            )
+            amc_path = td_path / "godiva_refl.amc"
+            eng.export_amc(str(amc_path))
+
+            # 1) Run zero-MOAB OpenMC with <aether_universe filename="godiva_refl.amc"/>
+            amc_dir = td_path / "run_amc"
+            amc_dir.mkdir()
+            (amc_dir / "materials.xml").write_text(mats_xml)
+            (amc_dir / "settings.xml").write_text(settings_xml)
+            (amc_dir / "geometry.xml").write_text(
+                f"<?xml version='1.0' encoding='utf-8'?>\n"
+                f"<geometry>\n"
+                f"  <aether_universe id='1' filename='{amc_path}'/>\n"
+                f"</geometry>\n"
+            )
+            out_amc, k_amc, err_amc, rate_amc = _run_openmc(self.openmc_bin, amc_dir, self.threads)
+            self.assertNotIn("lost", out_amc.lower())
+            self.assertIsNotNone(k_amc)
+
+            # 2) Run analytic CSG reference of exact same spheres
+            csg_dir = td_path / "run_csg"
+            csg_dir.mkdir()
+            (csg_dir / "materials.xml").write_text(mats_xml)
+            (csg_dir / "settings.xml").write_text(settings_xml)
+            (csg_dir / "geometry.xml").write_text(
+                f"<?xml version='1.0' encoding='utf-8'?>\n"
+                f"<geometry>\n"
+                f"  <surface id='1' type='sphere' coeffs='0 0 0 {r_fuel}'/>\n"
+                f"  <surface id='2' type='sphere' coeffs='0 0 0 {r_refl}' boundary='vacuum'/>\n"
+                f"  <cell id='1' material='1' region='-1'/>\n"
+                f"  <cell id='2' material='2' region='1 -2'/>\n"
+                f"</geometry>\n"
+            )
+            _, k_csg, err_csg, rate_csg = _run_openmc(self.openmc_bin, csg_dir, self.threads)
+            self.assertIsNotNone(k_csg)
+            # Icosphere volume is ~0.6% smaller than analytic sphere at subdiv=3 -> keff within ~1%
+            diff = abs(k_amc - k_csg)
+            print(f"\n  [STL->AMC vs CSG] k_amc={k_amc:.5f}+/-{err_amc:.5f} ({rate_amc:.0f} p/s) | "
+                  f"k_csg={k_csg:.5f}+/-{err_csg:.5f} ({rate_csg:.0f} p/s) | diff={diff:.5f}")
+            self.assertLess(diff, 0.015)
+
+    def test_04_official_refl_h5m_reflective_bcs(self):
+        """Official OpenMC refl/dagmc.h5m loaded directly by pure-HDF5 AetherMC."""
+        if not os.environ.get("OPENMC_CROSS_SECTIONS") or not REFL_H5M.exists():
+            self.skipTest("OPENMC_CROSS_SECTIONS or refl/dagmc.h5m not available")
+
+        mats_xml = """<?xml version='1.0' encoding='utf-8'?>
+<materials>
+  <material id="40" name="fuel">
+    <density units="g/cm3" value="10.0"/>
+    <nuclide ao="0.05" name="U235"/>
+    <nuclide ao="0.95" name="U238"/>
+    <nuclide ao="2.0" name="O16"/>
+  </material>
+  <material id="41" name="moderator">
+    <density units="g/cm3" value="1.0"/>
+    <nuclide ao="2.0" name="H1"/>
+    <nuclide ao="1.0" name="O16"/>
+  </material>
+</materials>
+"""
+        settings_xml = """<?xml version='1.0' encoding='utf-8'?>
+<settings>
+  <run_mode>eigenvalue</run_mode>
+  <particles>10000</particles>
+  <batches>30</batches>
+  <inactive>5</inactive>
+  <seed>1</seed>
+  <source strength="1.0">
+    <space type="box"><parameters>-4 -4 -4 4 4 4</parameters></space>
+  </source>
+</settings>
+"""
+        with tempfile.TemporaryDirectory() as td:
+            d = Path(td)
+            (d / "materials.xml").write_text(mats_xml)
+            (d / "settings.xml").write_text(settings_xml)
+            (d / "geometry.xml").write_text(
+                f"<?xml version='1.0' encoding='utf-8'?>\n"
+                f"<geometry>\n"
+                f"  <aether_universe id='1' filename='{REFL_H5M}' auto_geom_ids='true'/>\n"
+                f"</geometry>\n"
+            )
+            out, keff, err, rate = _run_openmc(self.openmc_bin, d, self.threads)
+            self.assertNotIn("lost", out.lower())
+            self.assertIsNotNone(keff)
+            print(f"\n  [refl/dagmc.h5m] k_eff={keff:.5f}+/-{err:.5f} | {rate:.0f} p/s")
+            self.assertAlmostEqual(keff, 1.38984, delta=0.01)
+
+    def test_05_tokamak_and_pwr_benchmarks_if_present(self):
+        """Verify Tokamak TBR and PWR k_eff on generated benchmark .h5m models."""
+        if not os.environ.get("OPENMC_CROSS_SECTIONS"):
+            self.skipTest("OPENMC_CROSS_SECTIONS not set")
+        tok_h5m = self.models_dir / "tokamak_blanket.h5m"
+        pwr_h5m = self.models_dir / "pwr_assembly.h5m"
+        if not (tok_h5m.exists() and pwr_h5m.exists()):
+            self.skipTest(f"Benchmark models not found in {self.models_dir}")
+
+        # 1) PWR 7x7 eigenvalue (exact match to benchmark materials)
+        pwr_mats = """<?xml version='1.0' encoding='utf-8'?>
+<materials>
+  <material id="1" name="uo2">
+    <density units="g/cm3" value="10.3"/>
+    <nuclide ao="0.045" name="U235"/>
+    <nuclide ao="0.955" name="U238"/>
+    <nuclide ao="2.0" name="O16"/>
+  </material>
+  <material id="2" name="zircaloy">
+    <density units="g/cm3" value="6.55"/>
+    <nuclide ao="1.0" name="Zr90"/>
+  </material>
+  <material id="3" name="water">
+    <density units="g/cm3" value="0.75"/>
+    <nuclide ao="2.0" name="H1"/>
+    <nuclide ao="1.0" name="O16"/>
+  </material>
+  <material id="4" name="steel">
+    <density units="g/cm3" value="7.9"/>
+    <nuclide ao="0.70" name="Fe56"/>
+    <nuclide ao="0.19" name="Cr52"/>
+    <nuclide ao="0.11" name="Ni58"/>
+  </material>
+</materials>
+"""
+        pwr_settings = """<?xml version='1.0' encoding='utf-8'?>
+<settings>
+  <run_mode>eigenvalue</run_mode>
+  <particles>10000</particles>
+  <batches>25</batches>
+  <inactive>5</inactive>
+  <seed>12345</seed>
+  <source strength="1.0">
+    <space type="box"><parameters>-4.5 -4.5 -18.0 4.5 4.5 18.0</parameters></space>
+  </source>
+</settings>
+"""
+        with tempfile.TemporaryDirectory() as td:
+            d = Path(td)
+            (d / "materials.xml").write_text(pwr_mats)
+            (d / "settings.xml").write_text(pwr_settings)
+            (d / "geometry.xml").write_text(
+                f"<?xml version='1.0' encoding='utf-8'?>\n"
+                f"<geometry>\n"
+                f"  <aether_universe id='1' filename='{pwr_h5m}'/>\n"
+                f"</geometry>\n"
+            )
+            out, keff, err, rate = _run_openmc(self.openmc_bin, d, self.threads)
+            self.assertNotIn("lost", out.lower())
+            self.assertIsNotNone(keff)
+            print(f"\n  [PWR 7x7 .h5m] k_eff={keff:.5f}+/-{err:.5f} | {rate:.0f} p/s")
+            self.assertAlmostEqual(keff, 0.15426, delta=0.01)
+
+        # 2) Tokamak 14.1 MeV D-T fixed-source TBR (R=620 cm plasma ring)
+        tok_mats = """<?xml version='1.0' encoding='utf-8'?>
+<materials>
+  <material id="1" name="tungsten">
+    <density units="g/cm3" value="19.25"/>
+    <nuclide ao="1.0" name="W184"/>
+  </material>
+  <material id="2" name="lipb">
+    <density units="g/cm3" value="9.4"/>
+    <nuclide ao="0.15" name="Li6"/>
+    <nuclide ao="0.02" name="Li7"/>
+    <nuclide ao="0.83" name="Pb208"/>
+  </material>
+  <material id="3" name="steel">
+    <density units="g/cm3" value="7.9"/>
+    <nuclide ao="0.70" name="Fe56"/>
+    <nuclide ao="0.19" name="Cr52"/>
+    <nuclide ao="0.11" name="Ni58"/>
+  </material>
+</materials>
+"""
+        tok_settings = """<?xml version='1.0' encoding='utf-8'?>
+<settings>
+  <run_mode>fixed source</run_mode>
+  <particles>20000</particles>
+  <batches>10</batches>
+  <seed>12345</seed>
+  <source strength="1.0">
+    <space type="cylindrical">
+      <r type="discrete" parameters="620.0 1.0"/>
+      <phi type="uniform" parameters="0.0 6.283185307179586"/>
+      <z type="discrete" parameters="0.0 1.0"/>
+    </space>
+    <energy type="discrete"><parameters>14.1e6 1.0</parameters></energy>
+  </source>
+</settings>
+"""
+        tok_tallies = """<?xml version='1.0' encoding='utf-8'?>
+<tallies>
+  <filter id="1" type="material">
+    <bins>2</bins>
+  </filter>
+  <tally id="1" name="TBR">
+    <filters>1</filters>
+    <scores>(n,Xt)</scores>
+  </tally>
+</tallies>
+"""
+        with tempfile.TemporaryDirectory() as td:
+            d = Path(td)
+            (d / "materials.xml").write_text(tok_mats)
+            (d / "settings.xml").write_text(tok_settings)
+            (d / "tallies.xml").write_text(tok_tallies)
+            (d / "geometry.xml").write_text(
+                f"<?xml version='1.0' encoding='utf-8'?>\n"
+                f"<geometry>\n"
+                f"  <aether_universe id='1' filename='{tok_h5m}'/>\n"
+                f"</geometry>\n"
+            )
+            out, _, _, rate = _run_openmc(self.openmc_bin, d, self.threads)
+            self.assertNotIn("lost", out.lower())
+            tout = (d / "tallies.out").read_text()
+            m_tbr = re.search(r"\(n,Xt\)\s+([0-9.eE+-]+)\s*\+/-\s*([0-9.eE+-]+)", tout)
+            self.assertIsNotNone(m_tbr, f"TBR not found in tallies.out:\n{tout}")
+            tbr, tbr_err = float(m_tbr.group(1)), float(m_tbr.group(2))
+            print(f"  [Tokamak .h5m] TBR={tbr:.5f}+/-{tbr_err:.5f} | {rate:.0f} p/s")
+            self.assertAlmostEqual(tbr, 0.82247, delta=0.015)
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(add_help=False)
+    parser.add_argument("--openmc-bin", type=Path, default=None)
+    parser.add_argument("--models-dir", type=Path, default=None)
+    parser.add_argument("--threads", type=int, default=None)
+    args, remaining = parser.parse_known_args()
+    if args.openmc_bin:
+        TestOpenMCIntegration.openmc_bin = args.openmc_bin
+    if args.models_dir:
+        TestOpenMCIntegration.models_dir = args.models_dir
+    if args.threads:
+        TestOpenMCIntegration.threads = args.threads
+    unittest.main(argv=[sys.argv[0]] + remaining, verbosity=2)

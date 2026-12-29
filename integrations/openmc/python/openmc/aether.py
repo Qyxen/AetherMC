@@ -236,3 +236,21 @@ class AetherUniverse(openmc.UniverseBase):
         )
         clone.volume = self.volume
         return clone
+
+    def add_cell(self, cell):
+        """Add a cell override to the AetherMC universe."""
+        if not isinstance(cell, openmc.Cell):
+            raise TypeError(
+                f'Unable to add cell to AetherUniverse ID="{self._id}" '
+                f'since "{cell}" is not a Cell'
+            )
+        if cell.id not in self._cells:
+            self._cells[cell.id] = cell
+
+    def remove_cell(self, cell):
+        """Remove a cell override from the AetherMC universe."""
+        if isinstance(cell, openmc.Cell):
+            self._cells.pop(cell.id, None)
+        else:
+            self._cells.pop(cell, None)
+
