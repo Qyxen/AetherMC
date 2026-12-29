@@ -1,0 +1,457 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 4290b37..36514c2 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -34,6 +34,7 @@ option(OPENMC_BUILD_TESTS     "Build tests"
+ option(OPENMC_ENABLE_PROFILE  "Compile with profiling flags"                         OFF)
+ option(OPENMC_ENABLE_COVERAGE "Compile with coverage analysis flags"                 OFF)
+ option(OPENMC_USE_DAGMC       "Enable support for DAGMC (CAD) geometry"              OFF)
++option(OPENMC_USE_AETHERMC    "Enable support for AetherMC (CAD) geometry"           OFF)
+ option(OPENMC_USE_XDG         "Enable support for XDG mesh interfaces"      OFF)
+ option(OPENMC_USE_LIBMESH     "Enable support for libMesh unstructured mesh tallies" OFF)
+ option(OPENMC_USE_MPI         "Enable MPI"                                           OFF)
+@@ -46,6 +47,7 @@ message(STATUS "OPENMC_BUILD_TESTS ${OPENMC_BUILD_TESTS}")
+ message(STATUS "OPENMC_ENABLE_PROFILE ${OPENMC_ENABLE_PROFILE}")
+ message(STATUS "OPENMC_ENABLE_COVERAGE ${OPENMC_ENABLE_COVERAGE}")
+ message(STATUS "OPENMC_USE_DAGMC ${OPENMC_USE_DAGMC}")
++message(STATUS "OPENMC_USE_AETHERMC ${OPENMC_USE_AETHERMC}")
+ message(STATUS "OPENMC_USE_LIBMESH ${OPENMC_USE_LIBMESH}")
+ message(STATUS "OPENMC_USE_MPI ${OPENMC_USE_MPI}")
+ message(STATUS "OPENMC_USE_UWUW ${OPENMC_USE_UWUW}")
+@@ -327,6 +329,7 @@ endif()
+ #===============================================================================
+ 
+ list(APPEND libopenmc_SOURCES
++  src/aether.cpp
+   src/atomic_mass.cpp
+   src/bank.cpp
+   src/bateman_solvers.cpp
+@@ -538,6 +541,19 @@ elseif(OPENMC_USE_UWUW)
+   message(FATAL_ERROR "DAGMC must be enabled when UWUW is enabled.")
+ endif()
+ 
++if(OPENMC_USE_AETHERMC)
++  set(AETHERMC_INCLUDE_DIR "" CACHE PATH "Path to AetherMC include directory")
++  set(AETHERMC_LIBRARY "" CACHE FILEPATH "Path to libaethermc library")
++  if(AETHERMC_INCLUDE_DIR AND AETHERMC_LIBRARY)
++    target_include_directories(libopenmc_objects PUBLIC "${AETHERMC_INCLUDE_DIR}")
++    target_link_libraries(libopenmc_objects PUBLIC "${AETHERMC_LIBRARY}")
++  else()
++    find_package(AetherMC REQUIRED)
++    target_link_libraries(libopenmc_objects PUBLIC AetherMC::aethermc)
++  endif()
++  target_compile_definitions(libopenmc_objects PUBLIC OPENMC_AETHERMC_ENABLED)
++endif()
++
+ if(OPENMC_USE_XDG)
+   target_compile_definitions(libopenmc_objects PRIVATE OPENMC_XDG_ENABLED)
+   target_link_libraries(libopenmc_objects PUBLIC xdg::xdg)
+diff --git a/include/openmc/constants.h b/include/openmc/constants.h
+index d8cd522..faa1e4c 100644
+--- a/include/openmc/constants.h
++++ b/include/openmc/constants.h
+@@ -404,7 +404,7 @@ enum class RandomRaySolve { FORWARD, FORWARD_FOR_ADJOINT, ADJOINT };
+ //==============================================================================
+ // Geometry Constants
+ 
+-enum class GeometryType { CSG, DAG };
++enum class GeometryType { CSG, DAG, AETHER };
+ 
+ // a surface token cannot be zero due to the unsigned nature of zero for integer
+ // representations. This value represents no surface.
+diff --git a/include/openmc/particle_data.h b/include/openmc/particle_data.h
+index f228d91..c80b125 100644
+--- a/include/openmc/particle_data.h
++++ b/include/openmc/particle_data.h
+@@ -401,6 +401,16 @@ public:
+   Direction& last_dir() { return last_dir_; }
+ #endif
+ 
++#ifdef OPENMC_AETHERMC_ENABLED
++  // AetherMC tracking state (3 POD fields, zero heap allocations)
++  int32_t& aether_last_tri() { return aether_last_tri_; }
++  int32_t aether_last_tri() const { return aether_last_tri_; }
++  int32_t& aether_next_cell() { return aether_next_cell_; }
++  int32_t aether_next_cell() const { return aether_next_cell_; }
++  double& aether_max_dist() { return aether_max_dist_; }
++  double aether_max_dist() const { return aether_max_dist_; }
++#endif
++
+   // material of current and last cell
+   int& material() { return material_; }
+   const int& material() const { return material_; }
+@@ -458,6 +468,12 @@ private:
+   moab::DagMC::RayHistory history_;
+   Direction last_dir_;
+ #endif
++
++#ifdef OPENMC_AETHERMC_ENABLED
++  int32_t aether_last_tri_ {-1};
++  int32_t aether_next_cell_ {-1};
++  double aether_max_dist_ {INFTY};
++#endif
+ };
+ 
+ //============================================================================
+diff --git a/openmc/__init__.py b/openmc/__init__.py
+index 6aba688..947fbe5 100644
+--- a/openmc/__init__.py
++++ b/openmc/__init__.py
+@@ -16,6 +16,7 @@ from openmc.weight_windows import *
+ from openmc.surface import *
+ from openmc.universe import *
+ from openmc.dagmc import *
++from openmc.aether import *
+ from openmc.source import *
+ from openmc.settings import *
+ from openmc.lattice import *
+diff --git a/openmc/geometry.py b/openmc/geometry.py
+index 6b41a93..c5438ca 100644
+--- a/openmc/geometry.py
++++ b/openmc/geometry.py
+@@ -224,6 +224,11 @@ class Geometry:
+             dag_univ = openmc.DAGMCUniverse.from_xml_element(e, mats)
+             universes[dag_univ.id] = dag_univ
+ 
++        # Add any AetherMC universes
++        for e in elem.findall('aether_universe'):
++            aether_univ = openmc.AetherUniverse.from_xml_element(e, mats)
++            universes[aether_univ.id] = aether_univ
++
+         # Dictionary that maps each universe to a list of cells/lattices that
+         # contain it (needed to determine which universe is the elem)
+         child_of = defaultdict(list)
+@@ -769,7 +774,7 @@ class Geometry:
+         # already present on the model. These materials are otherwise missing
+         # from the geometry and are needed for plotting.
+         for universe in model.geometry.get_all_universes().values():
+-            if not isinstance(universe, openmc.DAGMCUniverse):
++            if not isinstance(universe, (openmc.DAGMCUniverse, openmc.AetherUniverse)):
+                 continue
+             for name in universe.material_names:
+                 # if this name is already present in the model, skip it
+diff --git a/openmc/summary.py b/openmc/summary.py
+index 2e46b22..0c67959 100644
+--- a/openmc/summary.py
++++ b/openmc/summary.py
+@@ -199,6 +199,8 @@ class Summary:
+             geom_type = group.get('geom_type')
+             if geom_type and geom_type[()].decode() == 'dagmc':
+                 universe = openmc.DAGMCUniverse.from_hdf5(group)
++            elif geom_type and geom_type[()].decode() == 'aether':
++                universe = openmc.AetherUniverse.from_hdf5(group)
+             else:
+                 universe = openmc.Universe.from_hdf5(group, self._fast_cells)
+             self._fast_universes[universe.id] = universe
+diff --git a/src/cell.cpp b/src/cell.cpp
+index 126390f..51d2276 100644
+--- a/src/cell.cpp
++++ b/src/cell.cpp
+@@ -14,6 +14,7 @@
+ 
+ #include "openmc/capi.h"
+ #include "openmc/constants.h"
++#include "openmc/aether.h"
+ #include "openmc/dagmc.h"
+ #include "openmc/error.h"
+ #include "openmc/geometry.h"
+@@ -1229,6 +1230,7 @@ void read_cells(pugi::xml_node node)
+   }
+ 
+   read_dagmc_universes(node);
++  read_aether_universes(node);
+ 
+   populate_universes();
+ 
+@@ -1267,6 +1269,16 @@ void populate_universes()
+         continue;
+       }
+ #endif
++#ifdef OPENMC_AETHERMC_ENABLED
++      {
++        Universe* auniv = model::universes[it->second].get();
++        AetherUniverse* aether_univ = dynamic_cast<AetherUniverse*>(auniv);
++        if (aether_univ && (aether_univ->implicit_complement_idx() == index_cell)) {
++          implicit_comp_cells[it->second] = index_cell;
++          continue;
++        }
++      }
++#endif
+ 
+       model::universes[it->second]->cells_.push_back(index_cell);
+     }
+diff --git a/src/geometry.cpp b/src/geometry.cpp
+index 107ed31..463975b 100644
+--- a/src/geometry.cpp
++++ b/src/geometry.cpp
+@@ -285,6 +285,15 @@ bool neighbor_list_find_cell(GeometryState& p, bool verbose)
+       p.history().reset();
+   }
+ #endif
++#ifdef OPENMC_AETHERMC_ENABLED
++  if (p.surface() != SURFACE_NONE) {
++    const auto& surf = model::surfaces[p.surface_index()];
++    if (surf->geom_type() == GeometryType::CSG) {
++      p.aether_last_tri() = -1;
++      p.aether_next_cell() = -1;
++    }
++  }
++#endif
+ 
+   // Reset all the deeper coordinate levels.
+   for (int i = p.n_coord(); i < model::n_coord_levels; i++) {
+diff --git a/src/geometry_aux.cpp b/src/geometry_aux.cpp
+index 08cf2b1..1fa1a79 100644
+--- a/src/geometry_aux.cpp
++++ b/src/geometry_aux.cpp
+@@ -10,6 +10,7 @@
+ #include "openmc/cell.h"
+ #include "openmc/constants.h"
+ #include "openmc/container_util.h"
++#include "openmc/aether.h"
+ #include "openmc/dagmc.h"
+ #include "openmc/error.h"
+ #include "openmc/file_utils.h"
+@@ -83,8 +84,9 @@ void read_geometry_xml(pugi::xml_node root)
+   // Allocate universes, universe cell arrays, and assign base universe
+   model::root_universe = find_root_universe();
+ 
+-  // if the root universe is DAGMC geometry, make sure the model is well-formed
++  // if the root universe is DAGMC/AetherMC geometry, make sure the model is well-formed
+   check_dagmc_root_univ();
++  check_aether_root_univ();
+ }
+ 
+ //==============================================================================
+diff --git a/src/output.cpp b/src/output.cpp
+index d0262f9..33dc731 100644
+--- a/src/output.cpp
++++ b/src/output.cpp
+@@ -62,6 +62,12 @@ extern "C" int openmc_get_feature_enabled(const char* feature, bool* enabled)
+     *enabled = true;
+ #else
+     *enabled = false;
++#endif
++  } else if (strcmp(feature, "aethermc") == 0) {
++#ifdef OPENMC_AETHERMC_ENABLED
++    *enabled = true;
++#else
++    *enabled = false;
+ #endif
+   } else if (strcmp(feature, "xdg") == 0) {
+ #ifdef OPENMC_XDG_ENABLED
+@@ -356,6 +362,7 @@ void print_build_info()
+   std::string mpi(n);
+   std::string phdf5(n);
+   std::string dagmc(n);
++  std::string aethermc(n);
+   std::string xdg(n);
+   std::string libmesh(n);
+   std::string png(n);
+@@ -373,6 +380,9 @@ void print_build_info()
+ #ifdef OPENMC_DAGMC_ENABLED
+   dagmc = y;
+ #endif
++#ifdef OPENMC_AETHERMC_ENABLED
++  aethermc = y;
++#endif
+ #ifdef OPENMC_XDG_ENABLED
+   xdg = y;
+ #endif
+@@ -407,6 +417,7 @@ void print_build_info()
+     fmt::print("Parallel HDF5 enabled: {}\n", phdf5);
+     fmt::print("PNG support:           {}\n", png);
+     fmt::print("DAGMC support:         {}\n", dagmc);
++    fmt::print("AetherMC support:      {}\n", aethermc);
+     fmt::print("XDG support:           {}\n", xdg);
+     fmt::print("libMesh support:       {}\n", libmesh);
+     fmt::print("Coverage testing:      {}\n", coverage);
+diff --git a/src/particle.cpp b/src/particle.cpp
+index e95bfd7..91319c7 100644
+--- a/src/particle.cpp
++++ b/src/particle.cpp
+@@ -10,6 +10,7 @@
+ #include "openmc/cell.h"
+ #include "openmc/collision_track.h"
+ #include "openmc/constants.h"
++#include "openmc/aether.h"
+ #include "openmc/dagmc.h"
+ #include "openmc/error.h"
+ #include "openmc/geometry.h"
+@@ -165,6 +166,11 @@ void Particle::from_source(const SourceSite* src)
+ #ifdef OPENMC_DAGMC_ENABLED
+   history().reset();
+ #endif
++#ifdef OPENMC_AETHERMC_ENABLED
++  aether_last_tri() = -1;
++  aether_next_cell() = -1;
++  aether_max_dist() = INFTY;
++#endif
+ 
+   // Copy attributes from source bank site
+   type() = src->particle;
+@@ -285,10 +291,8 @@ void Particle::event_calculate_xs()
+ 
+ TransportEvent Particle::event_advance()
+ {
+-  // Find the distance to the nearest geometry boundary
+-  boundary() = distance_to_boundary(*this);
+-
+-  // Sample a distance to collision
++  // Sample a distance to collision first so bounded AetherMC rays can
++  // short-circuit when a collision occurs strictly inside the current volume.
+   if (type() == ParticleType::electron() ||
+       type() == ParticleType::positron()) {
+     collision_distance() = material() == MATERIAL_VOID ? INFINITY : 0.0;
+@@ -298,6 +302,29 @@ TransportEvent Particle::event_advance()
+     collision_distance() = -std::log(prn(current_seed())) / macro_xs().total;
+   }
+ 
++  // Calculate the distance corresponding to the time cutoff
++  double speed = this->speed();
++  double time_cutoff = settings::time_cutoff[type().transport_index()];
++  double distance_cutoff =
++    (time_cutoff < INFTY) ? (time_cutoff - time()) * speed : INFTY;
++
++#ifdef OPENMC_AETHERMC_ENABLED
++  if (!settings::temperature_field_on) {
++    double d_limit = std::min(collision_distance(), distance_cutoff);
++    aether_max_dist() =
++      (d_limit < INFTY) ? (d_limit * (1.0 + 1e-12) + FP_COINCIDENT) : INFTY;
++  } else {
++    aether_max_dist() = INFTY;
++  }
++#endif
++
++  // Find the distance to the nearest geometry boundary
++  boundary() = distance_to_boundary(*this);
++
++#ifdef OPENMC_AETHERMC_ENABLED
++  aether_max_dist() = INFTY;
++#endif
++
+   // If a temperature field is active, treat its nearest mesh surface as a
+   // transport boundary.
+   TransportEvent event = TransportEvent::SURFACE_CROSSING;
+@@ -319,12 +346,6 @@ TransportEvent Particle::event_advance()
+     }
+   }
+ 
+-  // Calculate the distance corresponding to the time cutoff
+-  double speed = this->speed();
+-  double time_cutoff = settings::time_cutoff[type().transport_index()];
+-  double distance_cutoff =
+-    (time_cutoff < INFTY) ? (time_cutoff - time()) * speed : INFTY;
+-
+   // Select smaller of the three distances
+   double distance =
+     std::min({boundary().distance(), collision_distance(), distance_cutoff});
+@@ -379,6 +400,12 @@ TransportEvent Particle::event_advance()
+     // A mesh-only stop truncates the ray; geometry crossings manage history.
+     if (event == TransportEvent::NONE)
+       history().reset();
++#endif
++#ifdef OPENMC_AETHERMC_ENABLED
++    if (event == TransportEvent::NONE) {
++      aether_last_tri() = -1;
++      aether_next_cell() = -1;
++    }
+ #endif
+   }
+ 
+@@ -557,6 +584,10 @@ void Particle::event_collide()
+ #ifdef OPENMC_DAGMC_ENABLED
+   history().reset();
+ #endif
++#ifdef OPENMC_AETHERMC_ENABLED
++  aether_last_tri() = -1;
++  aether_next_cell() = -1;
++#endif
+ 
+   if (near_surface && alive()) {
+     sqrtkT_last() = sqrtkT();
+@@ -640,6 +671,11 @@ void Particle::event_death()
+ #ifdef OPENMC_DAGMC_ENABLED
+   history().reset();
+ #endif
++#ifdef OPENMC_AETHERMC_ENABLED
++  aether_last_tri() = -1;
++  aether_next_cell() = -1;
++  aether_max_dist() = INFTY;
++#endif
+ 
+   // Finish particle track output.
+   if (write_track()) {
+@@ -773,6 +809,37 @@ void Particle::cross_surface(const Surface& surf)
+   }
+ #endif
+ 
++#ifdef OPENMC_AETHERMC_ENABLED
++  if (surf.geom_type() == GeometryType::AETHER) {
++    int32_t i_cell = aether_next_cell();
++    if (i_cell < 0) {
++      i_cell = openmc::aether_next_cell(surface_index(), cell_last(n_coord() - 1),
++        lowest_coord().universe(), r_local(), u_local());
++    }
++    aether_next_cell() = -1;
++    if (i_cell < 0) {
++      mark_as_lost("After particle " + std::to_string(id()) +
++                   " crossed AetherMC surface " + std::to_string(surf.id_) +
++                   " it could not be located in any cell.");
++      return;
++    }
++    material_last() = material();
++    sqrtkT_last() = sqrtkT();
++    density_mult_last() = density_mult();
++    lowest_coord().cell() = i_cell;
++    auto& cell = model::cells[i_cell];
++
++    cell_instance() = 0;
++    if (cell->distribcell_index_ >= 0)
++      cell_instance() = cell_instance_at_level(*this, n_coord() - 1);
++
++    material() = cell->material(cell_instance());
++    sqrtkT() = cell->sqrtkT(cell_instance());
++    density_mult() = cell->density_mult(cell_instance());
++    return;
++  }
++#endif
++
+   bool verbose = settings::verbosity >= 10 || trace();
+   if (neighbor_list_find_cell(*this, verbose)) {
+     return;
+@@ -879,6 +946,7 @@ void Particle::cross_reflective_bc(const Surface& surf, Direction new_u)
+   // (unless we're using a dagmc model, which has exactly one universe)
+   n_coord() = 1;
+   if (surf.geom_type() != GeometryType::DAG &&
++      surf.geom_type() != GeometryType::AETHER &&
+       !neighbor_list_find_cell(*this)) {
+     mark_as_lost("Couldn't find particle after reflecting from surface " +
+                  std::to_string(surf.id_) + ".");
+diff --git a/src/plot.cpp b/src/plot.cpp
+index 499bd94..f3d21eb 100644
+--- a/src/plot.cpp
++++ b/src/plot.cpp
+@@ -1873,7 +1873,8 @@ void PhongRay::on_intersection()
+     // OpenMC native CSG and DAGMC surfaces have some slight differences
+     // in how they interpret particles that are sitting on a surface.
+     // I don't know exactly why, but this makes everything work beautifully.
+-    if (surf->geom_type() == GeometryType::DAG) {
++    if (surf->geom_type() == GeometryType::DAG ||
++        surf->geom_type() == GeometryType::AETHER) {
+       surface() = 0;
+     } else {
+       surface() = -surface(); // go to other side
+diff --git a/src/surface.cpp b/src/surface.cpp
+index ea56e6c..d79424c 100644
+--- a/src/surface.cpp
++++ b/src/surface.cpp
+@@ -168,6 +168,8 @@ void Surface::to_hdf5(hid_t group_id) const
+ 
+   if (geom_type() == GeometryType::DAG) {
+     write_string(surf_group, "geom_type", "dagmc", false);
++  } else if (geom_type() == GeometryType::AETHER) {
++    write_string(surf_group, "geom_type", "aether", false);
+   } else if (geom_type() == GeometryType::CSG) {
+     write_string(surf_group, "geom_type", "csg", false);
+ 
