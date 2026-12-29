@@ -40,7 +40,7 @@ def parse_openmc_output(text: str):
         "aether_msg": None,
     }
     for line in text.splitlines():
-        if "AetherMC initialized" in line:
+        if "AetherMC loaded" in line:
             res["aether_msg"] = line.strip()
         m = re.search(r"Total time for initialization\s*=\s*([0-9.eE+-]+)\s*seconds", line)
         if m:
@@ -66,7 +66,15 @@ def parse_openmc_output(text: str):
     return res
 
 
-def run_engine(case_dir: Path, label: str, binary: str, xs_xml: str, extra_env: dict, threads: int = 16):
+def run_engine(
+    case_dir: Path,
+    label: str,
+    binary: str,
+    xs_xml: str,
+    h5m_path: str,
+    use_aether_xml: bool,
+    threads: int = 16,
+):
     run_dir = case_dir / label
     if run_dir.exists():
         shutil.rmtree(run_dir)
@@ -74,13 +82,17 @@ def run_engine(case_dir: Path, label: str, binary: str, xs_xml: str, extra_env: 
     for xml in case_dir.glob("*.xml"):
         shutil.copy(xml, run_dir / xml.name)
 
+    tag = "aether_universe" if use_aether_xml else "dagmc_universe"
+    (run_dir / "geometry.xml").write_text(
+        f"<?xml version='1.0' encoding='utf-8'?>\n"
+        f"<geometry>\n"
+        f"  <{tag} id=\"1\" filename=\"{h5m_path}\" />\n"
+        f"</geometry>\n"
+    )
+
     env = os.environ.copy()
     env["OPENMC_CROSS_SECTIONS"] = xs_xml
     env["OMP_NUM_THREADS"] = str(threads)
-    bin_lib_dir = Path(binary).resolve().parent.parent / "lib"
-    if bin_lib_dir.is_dir():
-        env["LD_LIBRARY_PATH"] = f"{bin_lib_dir}:{env.get('LD_LIBRARY_PATH', '')}"
-    env.update(extra_env)
 
     t0 = time.perf_counter()
     proc = subprocess.run(
@@ -102,7 +114,7 @@ def run_engine(case_dir: Path, label: str, binary: str, xs_xml: str, extra_env: 
     # Check statepoint tally if present
     sps = sorted(run_dir.glob("statepoint.*.h5"))
     if sps:
-        with openmc.StatePoint(sps[-1]) as sp:
+        with openmc.StatePoint(sps[-1], autolink=False) as sp:
             if sp.tallies:
                 tid = sorted(sp.tallies.keys())[0]
                 t = sp.tallies[tid]
@@ -136,10 +148,6 @@ def setup_tokamak_case(case_dir: Path, models_dir: Path, xs_xml: str, n_particle
     mats.cross_sections = xs_xml
     mats.export_to_xml(case_dir / "materials.xml")
 
-    dag_univ = openmc.DAGMCUniverse(filename=h5m)
-    geom = openmc.Geometry(root=dag_univ)
-    geom.export_to_xml(case_dir / "geometry.xml")
-
     # 14.1 MeV D-T fusion toroidal ring source at R = 620 cm, Z = 0 cm
     src = openmc.IndependentSource()
     src.space = openmc.stats.CylindricalIndependent(
@@ -166,6 +174,9 @@ def setup_tokamak_case(case_dir: Path, models_dir: Path, xs_xml: str, n_particle
     tallies.export_to_xml(case_dir / "tallies.xml")
 
 
+    return h5m
+
+
 def setup_pebble_bed_case(case_dir: Path, models_dir: Path, xs_xml: str, n_particles: int = 20000):
     case_dir.mkdir(parents=True, exist_ok=True)
     h5m = str(models_dir / "pebble_bed.h5m")
@@ -188,10 +199,6 @@ def setup_pebble_bed_case(case_dir: Path, models_dir: Path, xs_xml: str, n_parti
     mats.cross_sections = xs_xml
     mats.export_to_xml(case_dir / "materials.xml")
 
-    dag_univ = openmc.DAGMCUniverse(filename=h5m)
-    geom = openmc.Geometry(root=dag_univ)
-    geom.export_to_xml(case_dir / "geometry.xml")
-
     src = openmc.IndependentSource()
     src.space = openmc.stats.Box([-20, -20, -20], [20, 20, 20], only_fissionable=True)
     src.energy = openmc.stats.Watt()
@@ -207,6 +214,9 @@ def setup_pebble_bed_case(case_dir: Path, models_dir: Path, xs_xml: str, n_parti
 
     tallies = openmc.Tallies()
     tallies.export_to_xml(case_dir / "tallies.xml")
+
+
+    return h5m
 
 
 def setup_pwr_case(case_dir: Path, models_dir: Path, xs_xml: str, n_particles: int = 20000):
@@ -238,10 +248,6 @@ def setup_pwr_case(case_dir: Path, models_dir: Path, xs_xml: str, n_particles: i
     mats.cross_sections = xs_xml
     mats.export_to_xml(case_dir / "materials.xml")
 
-    dag_univ = openmc.DAGMCUniverse(filename=h5m)
-    geom = openmc.Geometry(root=dag_univ)
-    geom.export_to_xml(case_dir / "geometry.xml")
-
     src = openmc.IndependentSource()
     src.space = openmc.stats.Box([-4.5, -4.5, -18.0], [4.5, 4.5, 18.0], only_fissionable=True)
     src.energy = openmc.stats.Watt()
@@ -257,20 +263,24 @@ def setup_pwr_case(case_dir: Path, models_dir: Path, xs_xml: str, n_particles: i
 
     tallies = openmc.Tallies()
     tallies.export_to_xml(case_dir / "tallies.xml")
+    return h5m
 
 
 def parse_args():
-    p = argparse.ArgumentParser(description="Run OpenMC end-to-end CAD benchmarks (MOAB DAGMC vs Double-Down vs AetherMC).")
+    default_aether_bin = REPO_ROOT / "build" / "openmc" / "bin" / "openmc"
+    p = argparse.ArgumentParser(description="Run OpenMC end-to-end CAD benchmarks (AetherMC, and optionally MOAB DAGMC / Double-Down).")
     p.add_argument("--cross-sections", default=os.environ.get("OPENMC_CROSS_SECTIONS"),
                    help="Path to OpenMC cross_sections.xml (default: $OPENMC_CROSS_SECTIONS)")
     p.add_argument("--models-dir", type=Path, default=DEFAULT_MODELS_DIR,
                    help="Directory containing generated .h5m benchmark models")
     p.add_argument("--work-dir", type=Path, default=DEFAULT_WORK_DIR,
                    help="Scratch directory for OpenMC benchmark runs")
-    p.add_argument("--openmc-moab", default=os.environ.get("OPENMC_MOAB_BIN", shutil.which("openmc")),
-                   help="Path to OpenMC executable built with MOAB OBBTree DAGMC (optional)")
-    p.add_argument("--openmc-aether", default=os.environ.get("OPENMC_AETHER_BIN", shutil.which("openmc")),
-                   help="Path to OpenMC executable built with Double-Down + AetherMC")
+    p.add_argument("--openmc-aether", default=os.environ.get("OPENMC_AETHER_BIN", str(default_aether_bin)),
+                   help="Path to zero-MOAB OpenMC executable built with AetherMC (default: build/openmc/bin/openmc)")
+    p.add_argument("--openmc-moab", default=os.environ.get("OPENMC_MOAB_BIN"),
+                   help="Optional path to OpenMC executable built with MOAB OBBTree DAGMC")
+    p.add_argument("--openmc-dd", default=os.environ.get("OPENMC_DD_BIN"),
+                   help="Optional path to OpenMC executable built with Double-Down (Embree)")
     p.add_argument("--threads", type=int, default=os.cpu_count() or 8,
                    help="Number of OpenMP threads (default: all logical CPUs)")
     return p.parse_args()
@@ -280,8 +290,11 @@ def run_benchmark_suite():
     args = parse_args()
     if not args.cross_sections:
         sys.exit("Error: set OPENMC_CROSS_SECTIONS or pass --cross-sections /path/to/cross_sections.xml")
-    if not args.openmc_aether:
-        sys.exit("Error: could not locate OpenMC binary; pass --openmc-aether /path/to/openmc")
+    if not args.openmc_aether or not Path(args.openmc_aether).exists():
+        sys.exit(
+            f"Error: OpenMC+AetherMC binary not found at '{args.openmc_aether}'. "
+            "Run ./scripts/build_openmc.sh or pass --openmc-aether /path/to/openmc"
+        )
 
     work_dir = args.work_dir
     if work_dir.exists():
@@ -299,11 +312,11 @@ def run_benchmark_suite():
         print(f"  OPENMC FULL ENDF/B-VIII.0 SIMULATION: {cname}")
         print("=" * 86)
         cdir = work_dir / cname
-        setup_fn(cdir, args.models_dir, args.cross_sections, n_p)
+        h5m = setup_fn(cdir, args.models_dir, args.cross_sections, n_p)
 
-        r_moab = run_engine(cdir, "moab_dagmc", args.openmc_moab, args.cross_sections, {}, threads=args.threads) if args.openmc_moab else None
-        r_dd = run_engine(cdir, "double_down", args.openmc_aether, args.cross_sections, {"OPENMC_AETHERMC": "0"}, threads=args.threads)
-        r_ae = run_engine(cdir, "aethermc", args.openmc_aether, args.cross_sections, {"OPENMC_AETHERMC": "1"}, threads=args.threads)
+        r_moab = run_engine(cdir, "moab_dagmc", args.openmc_moab, args.cross_sections, h5m, False, threads=args.threads) if args.openmc_moab else None
+        r_dd = run_engine(cdir, "double_down", args.openmc_dd, args.cross_sections, h5m, False, threads=args.threads) if args.openmc_dd else None
+        r_ae = run_engine(cdir, "aethermc", args.openmc_aether, args.cross_sections, h5m, True, threads=args.threads)
 
         if r_ae and r_ae["aether_msg"]:
             print(" ", r_ae["aether_msg"])

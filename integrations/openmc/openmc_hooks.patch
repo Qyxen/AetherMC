@@ -455,3 +455,16 @@ index ea56e6c..d79424c 100644
    } else if (geom_type() == GeometryType::CSG) {
      write_string(surf_group, "geom_type", "csg", false);
  
+diff --git a/openmc/surface.py b/openmc/surface.py
+index 441d948..16ac56e 100644
+--- a/openmc/surface.py
++++ b/openmc/surface.py
+@@ -490,7 +490,7 @@ class Surface(IDManagerMixin, ABC):
+ 
+         # If this is a DAGMC surface, do nothing for now
+         geom_type = group.get('geom_type')
+-        if geom_type and geom_type[()].decode() == 'dagmc':
++        if geom_type and geom_type[()].decode() in ('dagmc', 'aether'):
+             return
+ 
+         surface_id = int(group.name.split('/')[-1].lstrip('surface '))
