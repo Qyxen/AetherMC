@@ -36,7 +36,7 @@ Clone with ``--recursive`` if you also plan to build OpenMC from the pinned
 
 .. code-block:: bash
 
-   git clone --recursive https://github.com/approx-infinity/AetherMC.git
+   git clone --recursive https://github.com/Qyxen/AetherMC.git
    cd AetherMC
 
 If you already cloned without ``--recursive``, initialize the submodule later:

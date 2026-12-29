@@ -14,6 +14,7 @@ templates_path = ["_templates"]
 exclude_patterns = ["_build", "Thumbs.db", ".DS_Store"]
 
 html_theme = "sphinx_rtd_theme"
+html_baseurl = "https://qyxen.github.io/AetherMC/"
 html_theme_options = {
     "navigation_depth": 3,
     "collapse_navigation": False,
