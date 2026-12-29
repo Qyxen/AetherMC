@@ -1,151 +1,91 @@
-#!/usr/bin/env python3
-"""Example 04: PWR 7x7 Fission Assembly & Reflective CAD Boundary Conditions.
+"""Example 04: 7x7 PWR CAD Assembly & Reflective Boundary Conditions in Zero-MOAB OpenMC."""
 
-Demonstrates two fission reactor workflows in zero-MOAB OpenMC:
-  1. 7x7 PWR fuel assembly (102 volumes, 35k tris) eigenvalue simulation
-  2. Official OpenMC reflective CAD model (``refl/dagmc.h5m``) with
-     ``auto_geom_ids="true"`` and reflective boundary conditions
-
-Usage:
-  OPENMC_CROSS_SECTIONS=/path/to/cross_sections.xml \
-    python examples/04_fission_and_reflective.py
-"""
-
-from __future__ import annotations
-
-import argparse
-import os
 from pathlib import Path
-import re
-import subprocess
-import sys
-import tempfile
-
 import openmc
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
-DEFAULT_OPENMC_BIN = REPO_ROOT / "build" / "openmc" / "bin" / "openmc"
-DEFAULT_PWR_H5M = REPO_ROOT / "bench_models" / "pwr_assembly.h5m"
-DEFAULT_REFL_H5M = REPO_ROOT / "contrib" / "openmc" / "tests" / "regression_tests" / "dagmc" / "refl" / "dagmc.h5m"
+PWR_H5M = REPO_ROOT / "bench_models" / "pwr_assembly.h5m"
+REFL_H5M = REPO_ROOT / "contrib" / "openmc" / "tests" / "regression_tests" / "dagmc" / "refl" / "dagmc.h5m"
+OPENMC_BIN = REPO_ROOT / "build" / "openmc" / "bin" / "openmc"
+openmc_exec = str(OPENMC_BIN) if OPENMC_BIN.exists() else "openmc"
 
+# ==============================================================================
+# Part A: 7x7 PWR CAD Assembly (102 volumes, 35,316 triangles)
+# ==============================================================================
+pwr_dir = Path("pwr_run")
+pwr_dir.mkdir(exist_ok=True)
 
-def run_openmc(openmc_bin: Path, run_dir: Path, threads: int) -> tuple[float, float, float, int]:
-    env = os.environ.copy()
-    env["OMP_NUM_THREADS"] = str(threads)
-    proc = subprocess.run(
-        [str(openmc_bin), "-s", str(threads)],
-        cwd=run_dir,
-        env=env,
-        capture_output=True,
-        text=True,
-        check=True,
-    )
-    out = proc.stdout
-    m_k = re.search(r"Combined k-effective\s*=\s*([0-9.]+)\s*\+/-\s*([0-9.]+)", out)
-    m_r = re.search(r"Calculation Rate \(active\)\s*=\s*([0-9.eE+-]+)\s*particles/second", out)
-    lost = sum(1 for ln in out.splitlines() if "marked as lost" in ln.lower())
-    return float(m_k.group(1)), float(m_k.group(2)), float(m_r.group(1)), lost
+uo2 = openmc.Material(name="uo2")
+uo2.add_nuclide("U235", 0.045)
+uo2.add_nuclide("U238", 0.955)
+uo2.add_nuclide("O16", 2.0)
+uo2.set_density("g/cm3", 10.3)
 
+zirc = openmc.Material(name="zircaloy")
+zirc.add_element("Zr", 1.0)
+zirc.set_density("g/cm3", 6.55)
 
-def main() -> None:
-    parser = argparse.ArgumentParser(description="PWR 7x7 and Reflective CAD OpenMC examples.")
-    parser.add_argument("--pwr-h5m", type=Path, default=DEFAULT_PWR_H5M)
-    parser.add_argument("--refl-h5m", type=Path, default=DEFAULT_REFL_H5M)
-    parser.add_argument("--openmc-bin", type=Path, default=DEFAULT_OPENMC_BIN)
-    parser.add_argument("--threads", type=int, default=min(16, os.cpu_count() or 4))
-    args = parser.parse_args()
+water = openmc.Material(name="water")
+water.add_nuclide("H1", 2.0)
+water.add_nuclide("O16", 1.0)
+water.set_density("g/cm3", 0.75)
 
-    xs_xml = os.environ.get("OPENMC_CROSS_SECTIONS")
-    if not xs_xml:
-        sys.exit("Error: set OPENMC_CROSS_SECTIONS=/path/to/cross_sections.xml")
+steel = openmc.Material(name="steel")
+steel.add_element("Fe", 0.70)
+steel.add_element("Cr", 0.19)
+steel.add_element("Ni", 0.11)
+steel.set_density("g/cm3", 7.9)
 
-    # Part A: 7x7 PWR assembly
-    with tempfile.TemporaryDirectory() as td:
-        d = Path(td)
-        uo2 = openmc.Material(name="uo2")
-        uo2.add_nuclide("U235", 0.045)
-        uo2.add_nuclide("U238", 0.955)
-        uo2.add_nuclide("O16", 2.0)
-        uo2.set_density("g/cm3", 10.3)
+openmc.Materials([uo2, zirc, water, steel]).export_to_xml(pwr_dir / "materials.xml")
+(pwr_dir / "geometry.xml").write_text(
+    f'<geometry><aether_universe id="1" filename="{PWR_H5M}" /></geometry>\n'
+)
 
-        zirc = openmc.Material(name="zircaloy")
-        zirc.add_element("Zr", 1.0)
-        zirc.set_density("g/cm3", 6.55)
+src = openmc.IndependentSource(
+    space=openmc.stats.Box([-4.5, -4.5, -18.0], [4.5, 4.5, 18.0]),
+    energy=openmc.stats.Watt(),
+    constraints={"fissionable": True},
+)
+settings = openmc.Settings()
+settings.run_mode = "eigenvalue"
+settings.batches = 25
+settings.inactive = 5
+settings.particles = 15_000
+settings.source = src
+settings.seed = 12345
+settings.export_to_xml(pwr_dir / "settings.xml")
 
-        water = openmc.Material(name="water")
-        water.add_nuclide("H1", 2.0)
-        water.add_nuclide("O16", 1.0)
-        water.set_density("g/cm3", 0.75)
+openmc.run(cwd=pwr_dir, openmc_exec=openmc_exec)
 
-        steel = openmc.Material(name="steel")
-        steel.add_element("Fe", 0.70)
-        steel.add_element("Cr", 0.19)
-        steel.add_element("Ni", 0.11)
-        steel.set_density("g/cm3", 7.9)
+# ==============================================================================
+# Part B: Reflective CAD Boundary Conditions (OpenMC official refl/dagmc.h5m)
+# ==============================================================================
+refl_dir = Path("refl_run")
+refl_dir.mkdir(exist_ok=True)
 
-        mats = openmc.Materials([uo2, zirc, water, steel])
-        mats.cross_sections = xs_xml
-        mats.export_to_xml(d / "materials.xml")
+fuel = openmc.Material(material_id=40, name="fuel")
+fuel.add_nuclide("U235", 0.05)
+fuel.add_nuclide("U238", 0.95)
+fuel.add_nuclide("O16", 2.0)
+fuel.set_density("g/cm3", 10.0)
 
-        (d / "geometry.xml").write_text(
-            f'<geometry><aether_universe id="1" filename="{args.pwr_h5m}" /></geometry>\n'
-        )
+mod = openmc.Material(material_id=41, name="moderator")
+mod.add_nuclide("H1", 2.0)
+mod.add_nuclide("O16", 1.0)
+mod.set_density("g/cm3", 1.0)
 
-        src = openmc.IndependentSource()
-        src.space = openmc.stats.Box([-4.5, -4.5, -18.0], [4.5, 4.5, 18.0])
-        src.constraints = {"fissionable": True}
-        src.energy = openmc.stats.Watt()
+openmc.Materials([fuel, mod]).export_to_xml(refl_dir / "materials.xml")
+(refl_dir / "geometry.xml").write_text(
+    f'<geometry><aether_universe id="1" filename="{REFL_H5M}" auto_geom_ids="true" /></geometry>\n'
+)
 
-        settings = openmc.Settings()
-        settings.run_mode = "eigenvalue"
-        settings.batches = 25
-        settings.inactive = 5
-        settings.particles = 15_000
-        settings.source = src
-        settings.seed = 12345
-        settings.export_to_xml(d / "settings.xml")
+refl_settings = openmc.Settings()
+refl_settings.run_mode = "eigenvalue"
+refl_settings.batches = 30
+refl_settings.inactive = 5
+refl_settings.particles = 10_000
+refl_settings.seed = 1
+refl_settings.source = openmc.IndependentSource(space=openmc.stats.Box([-4, -4, -4], [4, 4, 4]))
+refl_settings.export_to_xml(refl_dir / "settings.xml")
 
-        k_pwr, err_pwr, rate_pwr, lost_pwr = run_openmc(args.openmc_bin, d, args.threads)
-        print(f"[A] PWR 7x7 Assembly:  k_eff = {k_pwr:.5f} +/- {err_pwr:.5f} | "
-              f"{rate_pwr:,.0f} p/s | lost = {lost_pwr}")
-
-    # Part B: Official OpenMC reflective CAD model (refl/dagmc.h5m)
-    with tempfile.TemporaryDirectory() as td:
-        d = Path(td)
-        fuel = openmc.Material(material_id=40, name="fuel")
-        fuel.add_nuclide("U235", 0.05)
-        fuel.add_nuclide("U238", 0.95)
-        fuel.add_nuclide("O16", 2.0)
-        fuel.set_density("g/cm3", 10.0)
-
-        mod = openmc.Material(material_id=41, name="moderator")
-        mod.add_nuclide("H1", 2.0)
-        mod.add_nuclide("O16", 1.0)
-        mod.set_density("g/cm3", 1.0)
-
-        mats = openmc.Materials([fuel, mod])
-        mats.cross_sections = xs_xml
-        mats.export_to_xml(d / "materials.xml")
-
-        (d / "geometry.xml").write_text(
-            f'<geometry>\n'
-            f'  <aether_universe id="1" filename="{args.refl_h5m}" auto_geom_ids="true" />\n'
-            f'</geometry>\n'
-        )
-
-        settings = openmc.Settings()
-        settings.run_mode = "eigenvalue"
-        settings.batches = 30
-        settings.inactive = 5
-        settings.particles = 10_000
-        settings.seed = 1
-        settings.source = openmc.IndependentSource(space=openmc.stats.Box([-4, -4, -4], [4, 4, 4]))
-        settings.export_to_xml(d / "settings.xml")
-
-        k_refl, err_refl, rate_refl, lost_refl = run_openmc(args.openmc_bin, d, args.threads)
-        print(f"[B] Reflective CAD:    k_eff = {k_refl:.5f} +/- {err_refl:.5f} | "
-              f"{rate_refl:,.0f} p/s | lost = {lost_refl}")
-
-
-if __name__ == "__main__":
-    main()
+openmc.run(cwd=refl_dir, openmc_exec=openmc_exec)
