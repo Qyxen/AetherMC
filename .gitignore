@@ -1,6 +1,7 @@
 # Build directories and compiled artifacts
 build/
 build_*/
+docs/_build/
 *.o
 *.obj
 *.so
