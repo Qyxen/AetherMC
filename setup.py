@@ -30,6 +30,7 @@ class AetherMCBuildExt(build_ext):
         sources = [
             str(root / "src" / "aethermc.cpp"),
             str(root / "src" / "aethermc_c.cpp"),
+            str(root / "src" / "aethermc_io.cpp"),
         ]
         include_dir = str(root / "include")
 

@@ -331,6 +331,9 @@ public:
   const BuildStats& stats() const { return stats_; }
   const Config& config() const { return cfg_; }
 
+  // Convenience: load .amc or .h5m directly and build acceleration hierarchy
+  bool load_and_build(const std::string& filename, double length_multiplier = 1.0);
+
 private:
   struct RawTri {
     double v[3][3];
@@ -390,6 +393,12 @@ private:
   int32_t csdf_nx_ = 0, csdf_ny_ = 0, csdf_nz_ = 0;
   std::vector<CSDFVoxel> csdf_voxels_;
 };
+
+// Standalone file I/O (zero MOAB / zero DAGMC!)
+bool save_amc(const std::string& filename, const MeshInput& input);
+bool load_amc(const std::string& filename, MeshInput& out, double length_multiplier = 1.0);
+bool load_h5m(const std::string& filename, MeshInput& out, double length_multiplier = 1.0);
+bool load_file(const std::string& filename, MeshInput& out, double length_multiplier = 1.0);
 
 } // namespace aethermc
 

@@ -187,6 +187,58 @@ void aethermc_volume_bbox(
   }
 }
 
+int32_t aethermc_load_file(
+    AetherMCEngine* eng,
+    const char* filename,
+    double length_multiplier) {
+  if (!eng || !filename) return 0;
+  return eng->impl.load_and_build(filename, length_multiplier) ? 1 : 0;
+}
+
+int32_t aethermc_num_volumes(const AetherMCEngine* eng) {
+  return eng ? eng->impl.num_volumes() : 0;
+}
+
+int32_t aethermc_num_surfaces(const AetherMCEngine* eng) {
+  return eng ? eng->impl.num_surfaces() : 0;
+}
+
+int32_t aethermc_implicit_complement_idx(const AetherMCEngine* eng) {
+  return eng ? eng->impl.implicit_complement_idx() : -1;
+}
+
+int32_t aethermc_volume_global_id(const AetherMCEngine* eng, int32_t vol_idx) {
+  return eng->impl.volume(vol_idx).global_id;
+}
+
+const char* aethermc_volume_material(const AetherMCEngine* eng, int32_t vol_idx) {
+  return eng->impl.volume(vol_idx).material.c_str();
+}
+
+int32_t aethermc_volume_is_implicit_complement(const AetherMCEngine* eng, int32_t vol_idx) {
+  return eng->impl.volume(vol_idx).is_implicit_complement ? 1 : 0;
+}
+
+int32_t aethermc_volume_is_graveyard(const AetherMCEngine* eng, int32_t vol_idx) {
+  return eng->impl.volume(vol_idx).is_graveyard ? 1 : 0;
+}
+
+int32_t aethermc_surface_global_id(const AetherMCEngine* eng, int32_t surf_idx) {
+  return eng->impl.surface(surf_idx).global_id;
+}
+
+uint8_t aethermc_surface_bc(const AetherMCEngine* eng, int32_t surf_idx) {
+  return static_cast<uint8_t>(eng->impl.surface(surf_idx).bc);
+}
+
+double aethermc_ray_fire_surface(
+    const AetherMCEngine* eng,
+    int32_t surf_idx,
+    const double org[3],
+    const double dir[3]) {
+  return eng->impl.ray_fire_surface(surf_idx, org, dir);
+}
+
 AetherMCStats aethermc_stats(const AetherMCEngine* eng) {
   const auto& s = eng->impl.stats();
   AetherMCStats out{};

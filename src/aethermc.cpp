@@ -686,6 +686,12 @@ static inline void intersect_global_pack8(
 // Loading & Parallel Building of AetherMC Engine (ZERO MOAB / ZERO DAGMC!)
 // =============================================================================
 
+bool Engine::load_and_build(const std::string& filename, double length_multiplier) {
+  MeshInput input;
+  if (!load_file(filename, input, length_multiplier)) return false;
+  return build(input);
+}
+
 bool Engine::build(const MeshInput& input) {
   auto t_total_start = std::chrono::high_resolution_clock::now();
 

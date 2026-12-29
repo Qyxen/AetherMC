@@ -142,6 +142,30 @@ void aethermc_volume_bbox(
     double min_out[3],
     double max_out[3]);
 
+// Load directly from .amc or .h5m file (returns 1 on success, 0 on failure)
+int32_t aethermc_load_file(
+    AetherMCEngine* eng,
+    const char* filename,
+    double length_multiplier);
+
+// Geometry metadata accessors (zero MOAB/DAGMC!)
+int32_t aethermc_num_volumes(const AetherMCEngine* eng);
+int32_t aethermc_num_surfaces(const AetherMCEngine* eng);
+int32_t aethermc_implicit_complement_idx(const AetherMCEngine* eng);
+
+int32_t aethermc_volume_global_id(const AetherMCEngine* eng, int32_t vol_idx);
+const char* aethermc_volume_material(const AetherMCEngine* eng, int32_t vol_idx);
+int32_t aethermc_volume_is_implicit_complement(const AetherMCEngine* eng, int32_t vol_idx);
+int32_t aethermc_volume_is_graveyard(const AetherMCEngine* eng, int32_t vol_idx);
+
+int32_t aethermc_surface_global_id(const AetherMCEngine* eng, int32_t surf_idx);
+uint8_t aethermc_surface_bc(const AetherMCEngine* eng, int32_t surf_idx);
+double aethermc_ray_fire_surface(
+    const AetherMCEngine* eng,
+    int32_t surf_idx,
+    const double org[3],
+    const double dir[3]);
+
 AetherMCStats aethermc_stats(const AetherMCEngine* eng);
 
 #ifdef __cplusplus

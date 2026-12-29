@@ -12,10 +12,12 @@ endif()
 option(AETHERMC_BUILD_TESTS "Build AetherMC C++ unit tests" ON)
 option(AETHERMC_ENABLE_NATIVE "Optimize with -march=native for local CPU SIMD (AVX-512/AVX2)" ON)
 option(AETHERMC_ENABLE_OPENMP "Enable OpenMP multi-threading" ON)
+option(AETHERMC_ENABLE_HDF5 "Enable native C++ HDF5 .h5m loader (zero MOAB)" ON)
 
 add_library(aethermc SHARED
   src/aethermc.cpp
   src/aethermc_c.cpp
+  src/aethermc_io.cpp
 )
 add_library(AetherMC::aethermc ALIAS aethermc)
 
@@ -38,6 +40,18 @@ if(AETHERMC_ENABLE_OPENMP)
   find_package(OpenMP)
   if(OpenMP_CXX_FOUND)
     target_link_libraries(aethermc PUBLIC OpenMP::OpenMP_CXX)
+  endif()
+endif()
+
+if(AETHERMC_ENABLE_HDF5)
+  find_package(HDF5 COMPONENTS C QUIET)
+  if(HDF5_FOUND)
+    message(STATUS "AetherMC: enabling pure-HDF5 C++ .h5m reader (zero MOAB)")
+    target_compile_definitions(aethermc PUBLIC AETHERMC_HAS_HDF5)
+    target_include_directories(aethermc PRIVATE ${HDF5_INCLUDE_DIRS})
+    target_link_libraries(aethermc PRIVATE ${HDF5_LIBRARIES})
+  else()
+    message(STATUS "AetherMC: HDF5 not found; C++ .h5m loader disabled (.amc still enabled)")
   endif()
 endif()
 

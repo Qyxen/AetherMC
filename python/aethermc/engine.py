@@ -98,6 +98,7 @@ class Engine:
             raise MemoryError("Failed to allocate AetherMC engine")
         self.volumes: list[VolumeInfo] = []
         self.surfaces: list[SurfaceInfo] = []
+        self._mesh_cache: Optional[tuple[np.ndarray, np.ndarray, np.ndarray]] = None
 
     def close(self) -> None:
         if getattr(self, "_handle", None):
@@ -174,6 +175,15 @@ class Engine:
 
         self.volumes = list(volumes)
         self.surfaces = list(surfaces)
+        self._mesh_cache = (verts, tris, tsurf)
+
+    def export_amc(self, filename) -> None:
+        """Export this engine's welded geometry & topology to a compact .amc binary file."""
+        if self._mesh_cache is None:
+            raise RuntimeError("No mesh data available to export")
+        from .io_amc import save_amc
+        verts, tris, tsurf = self._mesh_cache
+        save_amc(filename, verts, tris, tsurf, self.volumes, self.surfaces)
 
     @property
     def num_volumes(self) -> int:
