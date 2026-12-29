@@ -254,7 +254,3 @@ class AetherMCUniverse(openmc.UniverseBase):
         else:
             self._cells.pop(cell, None)
 
-
-# Backwards-compatible alias
-AetherUniverse = AetherMCUniverse
-
