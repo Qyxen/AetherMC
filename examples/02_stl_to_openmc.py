@@ -12,7 +12,7 @@ and ZERO .h5m files using pre-generated binary STL parts in ``examples/data/``:
 
 Usage:
   OPENMC_CROSS_SECTIONS=/path/to/cross_sections.xml \
-    python examples/02_stl_to_openmc.py [--plot-out stl_slice.png]
+    python examples/02_stl_to_openmc.py
 """
 
 from __future__ import annotations
@@ -25,7 +25,6 @@ import subprocess
 import sys
 import tempfile
 
-import numpy as np
 import aethermc
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -51,58 +50,11 @@ def run_openmc(openmc_bin: Path, run_dir: Path, threads: int) -> tuple[float, fl
     return float(m_k.group(1)), float(m_k.group(2)), float(m_r.group(1)), lost
 
 
-def plot_stl_slice(eng: aethermc.Engine, k_amc: float, err_amc: float, k_csg: float, err_csg: float, out_path: Path) -> None:
-    import matplotlib
-    matplotlib.use("Agg")
-    import matplotlib.pyplot as plt
-    from matplotlib.colors import ListedColormap
-    from matplotlib.patches import Patch
-
-    res = 500
-    xs = np.linspace(-26.0, 26.0, res)
-    X, Y = np.meshgrid(xs, xs)
-    vols = eng.find_volume_batch(np.column_stack([X.ravel(), Y.ravel(), np.zeros(X.size)])).reshape(res, res)
-
-    cls = np.zeros_like(vols)
-    for i, v in enumerate(eng.volumes):
-        m = (v.material or "").lower()
-        if m == "fuel":
-            cls[vols == i] = 1
-        elif m == "water":
-            cls[vols == i] = 2
-
-    fig, ax = plt.subplots(figsize=(6.2, 6.4), dpi=180)
-    ax.imshow(cls, origin="lower", extent=[-26, 26, -26, 26], cmap=ListedColormap(["#f1f3f5", "#e63946", "#4cc9f0"]), vmin=0, vmax=2, aspect="equal")
-    theta = np.linspace(0, 2 * np.pi, 360)
-    ax.plot(12.0 * np.cos(theta), 12.0 * np.sin(theta), "k--", lw=0.8, alpha=0.65)
-    ax.plot(20.0 * np.cos(theta), 20.0 * np.sin(theta), "k--", lw=0.8, alpha=0.65)
-    ax.set_xlabel("X [cm]")
-    ax.set_ylabel("Y [cm]")
-    ax.set_title(
-        f"STL → .amc Water-Reflected HEU Sphere (Z = 0)\n"
-        f"AetherMC: k = {k_amc:.5f} ± {err_amc:.5f}  |  CSG Ref: k = {k_csg:.5f} ± {err_csg:.5f}",
-        fontsize=10,
-        fontweight="bold",
-    )
-    handles = [
-        Patch(facecolor="#e63946", edgecolor="#333", lw=0.6, label="HEU Fuel (R = 12 cm, STL)"),
-        Patch(facecolor="#4cc9f0", edgecolor="#333", lw=0.6, label="H₂O Reflector (R = 20 cm, STL)"),
-        Patch(facecolor="#f1f3f5", edgecolor="#333", lw=0.6, label="Void / Auto-Graveyard"),
-    ]
-    ax.legend(handles=handles, loc="upper center", bbox_to_anchor=(0.5, -0.11), ncol=2, fontsize=8.3)
-    fig.tight_layout()
-    out_path.parent.mkdir(parents=True, exist_ok=True)
-    fig.savefig(out_path, dpi=180)
-    plt.close(fig)
-    print(f"Saved STL slice plot to {out_path}")
-
-
 def main() -> None:
     parser = argparse.ArgumentParser(description="Pure STL -> .amc -> zero-MOAB OpenMC example.")
     parser.add_argument("--stl-dir", type=Path, default=DEFAULT_STL_DIR)
     parser.add_argument("--openmc-bin", type=Path, default=DEFAULT_OPENMC_BIN)
     parser.add_argument("--threads", type=int, default=min(16, os.cpu_count() or 4))
-    parser.add_argument("--plot-out", type=Path, default=None)
     args = parser.parse_args()
 
     if not os.environ.get("OPENMC_CROSS_SECTIONS"):
@@ -181,9 +133,6 @@ def main() -> None:
         print(f"Analytic CSG Ref:     k_eff = {k_csg:.5f} +/- {err_csg:.5f} | "
               f"{rate_csg:,.0f} p/s | lost = {lost_csg}")
         print(f"Difference:           {k_amc - k_csg:+.5f}")
-
-        if args.plot_out is not None:
-            plot_stl_slice(eng, k_amc, err_amc, k_csg, err_csg, args.plot_out)
 
 
 if __name__ == "__main__":

@@ -8,7 +8,7 @@ reflector with vacuum outer planes.
 
 Usage:
   OPENMC_CROSS_SECTIONS=/path/to/cross_sections.xml \
-    python examples/05_hybrid_csg_and_c_api/hybrid_csg_cad.py [--plot-out hybrid.png]
+    python examples/05_hybrid_csg_and_c_api/hybrid_csg_cad.py
 """
 
 from __future__ import annotations
@@ -21,7 +21,6 @@ import subprocess
 import sys
 import tempfile
 
-import numpy as np
 import aethermc
 
 REPO_ROOT = Path(__file__).resolve().parent.parent.parent
@@ -29,58 +28,11 @@ DEFAULT_OPENMC_BIN = REPO_ROOT / "build" / "openmc" / "bin" / "openmc"
 DEFAULT_STL = REPO_ROOT / "examples" / "data" / "hybrid_sphere" / "fuel_sphere.stl"
 
 
-def plot_hybrid(eng: aethermc.Engine, keff: float, err: float, rate: float, out_path: Path) -> None:
-    import matplotlib
-    matplotlib.use("Agg")
-    import matplotlib.pyplot as plt
-    from matplotlib.colors import ListedColormap
-    from matplotlib.patches import Patch, Rectangle
-
-    res = 500
-    xs = np.linspace(-22.0, 22.0, res)
-    X, Y = np.meshgrid(xs, xs)
-    vols = eng.find_volume_batch(np.column_stack([X.ravel(), Y.ravel(), np.zeros(X.size)])).reshape(res, res)
-
-    cls = np.zeros_like(vols)
-    in_outer = (np.abs(X) <= 18.0) & (np.abs(Y) <= 18.0)
-    in_inner = (np.abs(X) <= 12.0) & (np.abs(Y) <= 12.0)
-    cls[in_outer] = 1
-    cls[in_inner] = 3
-    for i, v in enumerate(eng.volumes):
-        if (v.material or "").lower() == "fuel":
-            cls[in_inner & (vols == i)] = 2
-
-    fig, ax = plt.subplots(figsize=(6.2, 6.5), dpi=180)
-    ax.imshow(cls, origin="lower", extent=[-22, 22, -22, 22], cmap=ListedColormap(["#f8f9fa", "#4cc9f0", "#e63946", "#e9ecef"]), vmin=0, vmax=3, aspect="equal")
-    ax.add_patch(Rectangle((-12, -12), 24, 24, fill=False, edgecolor="#1d3557", lw=1.6, ls="--"))
-    ax.add_patch(Rectangle((-18, -18), 36, 36, fill=False, edgecolor="#000000", lw=1.6))
-    ax.set_xlabel("X [cm]")
-    ax.set_ylabel("Y [cm]")
-    ax.set_title(
-        f"Hybrid CSG + CAD (<aether_universe> inside CSG Box)\n"
-        f"k_eff = {keff:.5f} ± {err:.5f}  |  {rate:,.0f} p/s (Zero-MOAB)",
-        fontsize=10.2,
-        fontweight="bold",
-    )
-    handles = [
-        Patch(facecolor="#e63946", edgecolor="#333", lw=0.6, label="CAD Fuel Sphere (STL → .amc, R = 10 cm)"),
-        Patch(facecolor="#e9ecef", edgecolor="#1d3557", lw=0.9, ls="--", label="CAD Universe Box (±12 cm, CSG fill)"),
-        Patch(facecolor="#4cc9f0", edgecolor="#000", lw=0.9, label="CSG H₂O Reflector (±18 cm, Vacuum BC)"),
-    ]
-    ax.legend(handles=handles, loc="upper center", bbox_to_anchor=(0.5, -0.11), ncol=1, fontsize=8.3)
-    fig.tight_layout()
-    out_path.parent.mkdir(parents=True, exist_ok=True)
-    fig.savefig(out_path, dpi=180)
-    plt.close(fig)
-    print(f"Saved hybrid CSG+CAD plot to {out_path}")
-
-
 def main() -> None:
     parser = argparse.ArgumentParser(description="Hybrid CSG + AetherMC CAD geometry example.")
     parser.add_argument("--stl", type=Path, default=DEFAULT_STL)
     parser.add_argument("--openmc-bin", type=Path, default=DEFAULT_OPENMC_BIN)
     parser.add_argument("--threads", type=int, default=min(16, os.cpu_count() or 4))
-    parser.add_argument("--plot-out", type=Path, default=None)
     args = parser.parse_args()
 
     if not os.environ.get("OPENMC_CROSS_SECTIONS"):
@@ -158,9 +110,6 @@ def main() -> None:
         lost = sum(1 for ln in proc.stdout.splitlines() if "marked as lost" in ln.lower())
         keff, err, rate = float(m_k.group(1)), float(m_k.group(2)), float(m_r.group(1))
         print(f"Hybrid CSG + CAD: k_eff = {keff:.5f} +/- {err:.5f} | {rate:,.0f} p/s | lost = {lost}")
-
-        if args.plot_out is not None:
-            plot_hybrid(eng, keff, err, rate, args.plot_out)
 
 
 if __name__ == "__main__":
