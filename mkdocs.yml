@@ -61,6 +61,13 @@ markdown_extensions:
   - pymdownx.tabbed:
       alternate_style: true
 
+plugins:
+  - search
+  - mkdocs-jupyter:
+      include_source: true
+      execute: false
+      ignore_h1_titles: true
+
 extra_javascript:
   - javascripts/mathjax.js
   - https://unpkg.com/mathjax@3/es5/tex-mml-chtml.js
@@ -70,9 +77,9 @@ nav:
   - Installation: installation.md
   - Examples:
       - Overview: examples/index.md
-      - "01 · Python Ray Tracing": examples/python_raytracing.md
-      - "02 · Pure STL → OpenMC": examples/stl_to_openmc.md
-      - "03 · Fusion Tokamak TBR": examples/tokamak_tbr.md
-      - "04 · PWR 7×7 & Reflective CAD": examples/fission_and_reflective.md
-      - "05 · Hybrid CSG + CAD & C API": examples/hybrid_and_c_api.md
+      - "01 · Python Ray Tracing": examples/01_python_raytracing.ipynb
+      - "02 · Pure STL → OpenMC": examples/02_stl_to_openmc.ipynb
+      - "03 · Fusion Tokamak TBR": examples/03_tokamak_tbr.ipynb
+      - "04 · PWR 7×7 & Reflective CAD": examples/04_fission_and_reflective.ipynb
+      - "05 · Hybrid CSG + CAD & C API": examples/05_hybrid_csg_and_c_api.ipynb
   - Benchmarks: benchmarks.md

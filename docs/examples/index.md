@@ -1,6 +1,6 @@
 # Examples
 
-Explore runnable, end-to-end examples covering AetherMC's Python ray-tracing API, multi-part `.stl` assemblies, fusion & fission `.h5m` reactor transport in zero-MOAB OpenMC, hybrid CSG + CAD models, and standalone C embedding. Every output and cross-section plot below was generated directly by the corresponding script in [`examples/`](https://github.com/Qyxen/AetherMC/tree/main/examples).
+Explore **full end-to-end Jupyter Notebook examples** covering AetherMC's Python ray-tracing API, multi-part `.stl` assemblies, fusion & fission `.h5m` reactor transport in zero-MOAB OpenMC, hybrid CSG + CAD models, and standalone C embedding. Every notebook includes complete runnable cells, live executed outputs, and inline 2D cross-section plots (with a one-click download button at the top of each page).
 
 <div class="grid cards" markdown>
 
@@ -8,17 +8,17 @@ Explore runnable, end-to-end examples covering AetherMC's Python ray-tracing API
 
     ---
 
-    Load `.h5m`/`.stl`/`.amc`, measure exact volumes, trace 500k rays in parallel, and rasterize a 600×600 CAD slice in **5.6 ms**.
+    Load `.h5m`, measure exact volumes & areas, trace 500k rays in parallel, and rasterize a 600×600 CAD slice in **milliseconds**.
 
-    [:octicons-arrow-right-24: View Example](python_raytracing.md)
+    [:octicons-arrow-right-24: Open Notebook](01_python_raytracing.ipynb)
 
 -   :material-cube-scan:{ .lg .middle } **02 · Pure `.stl` Assembly → OpenMC**
 
     ---
 
-    Stitch multi-part binary `.stl` parts into `.amc`, run zero-MOAB OpenMC, and verify $k_{\text{eff}}$ against analytic CSG (`+0.00026` delta).
+    Generate & stitch multi-part binary `.stl` parts into `.amc`, run zero-MOAB OpenMC, and compare $k_{\text{eff}}$ directly against analytic CSG.
 
-    [:octicons-arrow-right-24: View Example](stl_to_openmc.md)
+    [:octicons-arrow-right-24: Open Notebook](02_stl_to_openmc.ipynb)
 
 -   :material-fire-circle:{ .lg .middle } **03 · Fusion Tokamak TBR (`.h5m`)**
 
@@ -26,22 +26,22 @@ Explore runnable, end-to-end examples covering AetherMC's Python ray-tracing API
 
     14.1 MeV D-T plasma ring inside a 102k-triangle non-convex D-torus blanket computing Tritium Breeding Ratio (`0.68144 ± 0.00216`).
 
-    [:octicons-arrow-right-24: View Example](tokamak_tbr.md)
+    [:octicons-arrow-right-24: Open Notebook](03_tokamak_tbr.ipynb)
 
 -   :material-reactor:{ .lg .middle } **04 · PWR 7×7 & Reflective CAD**
 
     ---
 
-    102-volume PWR assembly eigenvalue (`k = 0.15426`, **400k+ p/s**) plus OpenMC's official reflective CAD test (`refl/dagmc.h5m`).
+    102-volume PWR assembly eigenvalue (`k = 0.15426`) plus OpenMC's official reflective CAD test (`refl/dagmc.h5m`).
 
-    [:octicons-arrow-right-24: View Example](fission_and_reflective.md)
+    [:octicons-arrow-right-24: Open Notebook](04_fission_and_reflective.ipynb)
 
 -   :material-layers-triple:{ .lg .middle } **05 · Hybrid CSG + CAD & C API**
 
     ---
 
-    Nest an `<aether_universe>` inside a native CSG box (no CAD graveyard needed) and embed `libaethermc.so` directly from C.
+    Nest an `<aether_universe>` inside a native CSG box (no CAD graveyard needed) and compile & run a standalone C embedding demo.
 
-    [:octicons-arrow-right-24: View Example](hybrid_and_c_api.md)
+    [:octicons-arrow-right-24: Open Notebook](05_hybrid_csg_and_c_api.ipynb)
 
 </div>
