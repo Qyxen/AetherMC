@@ -5,13 +5,8 @@
 #include <cmath>
 #include <cstdint>
 #include <limits>
-#include <memory>
 #include <string>
-#include <unordered_map>
 #include <vector>
-
-#include "moab/Core.hpp"
-#include "moab/GeomTopoTool.hpp"
 
 namespace aethermc {
 
@@ -29,14 +24,45 @@ struct Config {
 };
 
 // =============================================================================
+// Zero-Dependency Geometry Input Representation
+// =============================================================================
+enum class BoundaryCondition : uint8_t {
+  TRANSMISSION = 0,
+  VACUUM = 1,
+  REFLECTIVE = 2
+};
+
+struct VolumeMeta {
+  int32_t global_id = 0;
+  std::string material;
+  bool is_implicit_complement = false;
+  bool is_graveyard = false;
+};
+
+struct SurfaceMeta {
+  int32_t global_id = 0;
+  int32_t fwd_vol_idx = -1; // Volume whose outward normal matches (v1-v0)x(v2-v0)
+  int32_t bwd_vol_idx = -1; // Volume on opposite side (-1 if boundary/non-conformal)
+  BoundaryCondition bc = BoundaryCondition::TRANSMISSION;
+};
+
+struct MeshInput {
+  std::vector<double> vertices;      // 3 * N_verts: [x0,y0,z0, x1,y1,z1, ...]
+  std::vector<int32_t> triangles;    // 3 * N_tris:  [v0,v1,v2, ...] (0-based vertex indices)
+  std::vector<int32_t> tri_surf_idx; // N_tris:      0-based surface index per triangle
+  std::vector<VolumeMeta> volumes;   // N_vols
+  std::vector<SurfaceMeta> surfaces; // N_surfs
+};
+
+// =============================================================================
 // Ray-fire result (zero-allocation POD)
 // =============================================================================
 struct RayHit {
   double dist = std::numeric_limits<double>::infinity();
-  int32_t surf_idx = -1;       // 0-based surface index in AetherMC Engine
-  int32_t next_vol_idx = -1;   // 0-based volume index across hit surface (-1 if none)
-  int32_t tri_id = -1;         // Global unique triangle ID (for exact history & normal)
-  bool short_circuited = false;// True if CSDF/Inscribed proved no boundary within max_dist
+  int32_t surf_idx = -1;        // 0-based surface index in AetherMC Engine
+  int32_t next_vol_idx = -1;    // 0-based volume index across hit surface (-1 if none)
+  int32_t tri_id = -1;          // Global unique triangle ID (for exact history & normal)
+  bool short_circuited = false; // True if CSDF/Inscribed proved no boundary within max_dist
 };
 
 // =============================================================================
@@ -64,7 +90,6 @@ struct BuildStats {
 // Internal Cache-Aligned SIMD Data Structures (Single-Pass Pure FP64 Woop-8!)
 // =============================================================================
 
-// 8-triangle FP64 SoA packet (672B -> 704B aligned, ZERO indirection!)
 struct alignas(64) TriPack8 {
   double v[3][3][8];     // 576B: v[vertex 0..2][axis 0..2][lane 0..7]
   int32_t surf_idx[8];   // 32B
@@ -74,7 +99,6 @@ struct alignas(64) TriPack8 {
   int32_t pad[7];
 };
 
-// 8-triangle FP64 SoA packet for Global Surface BVH (two-sided volume lookup)
 struct alignas(64) GlobalTriPack8 {
   double v[3][3][8];
   int32_t surf_idx[8];
@@ -85,7 +109,6 @@ struct alignas(64) GlobalTriPack8 {
   int32_t pad[7];
 };
 
-// 8-wide conservative FP32 BVH node (256 bytes = 4 cache lines)
 struct alignas(64) BVH8Node {
   float min_x[8];
   float max_x[8];
@@ -97,7 +120,6 @@ struct alignas(64) BVH8Node {
   int32_t pad[8];
 };
 
-// 8-plane FP64 SoA packet for AVX-512 exact convex-polytope exit solver
 struct alignas(64) PlanePack8 {
   double nx[8];
   double ny[8];
@@ -110,7 +132,6 @@ struct alignas(64) PlanePack8 {
   int32_t pad[7];
 };
 
-// Conservative Signed-Distance Field Voxel (8 bytes)
 struct CSDFVoxel {
   float safe_dist;   // Conservative lower bound on dist(voxel_center, nearest tri); 0 if boundary
   int32_t vol_idx;   // >= 0 if entire voxel strictly inside vol_idx; -1 if boundary/unknown
@@ -124,9 +145,9 @@ enum class VolumeAccelType : uint8_t {
 };
 
 struct VolumeData {
-  moab::EntityHandle handle = 0;
   int32_t vol_idx = -1;
   int32_t global_id = -1;
+  std::string material;
   bool is_implicit_complement = false;
   bool is_graveyard = false;
   bool use_csdf = false;
@@ -136,12 +157,12 @@ struct VolumeData {
   double bbox_max[3] = {0.0, 0.0, 0.0};
   double diag_scale = 1.0;
 
-  // Per-Volume Exact Inscribed Safe Sphere (handles small spheres/pebbles/boxes in 2 ns!)
+  // Per-Volume Exact Inscribed Safe Sphere
   bool has_inscribed_sphere = false;
   double ins_center[3] = {0.0, 0.0, 0.0};
   double ins_radius = 0.0;
 
-  // Per-Volume Exact Inscribed Z-Cylinder (handles tall thin fuel pins in 3 ns!)
+  // Per-Volume Exact Inscribed Z-Cylinder
   bool has_inscribed_cyl = false;
   double cyl_cx = 0.0, cyl_cy = 0.0;
   double cyl_r_in = 0.0;
@@ -160,11 +181,11 @@ struct VolumeData {
 };
 
 struct SurfaceData {
-  moab::EntityHandle handle = 0;
   int32_t surf_idx = -1;
   int32_t global_id = -1;
   int32_t fwd_vol_idx = -1;
   int32_t bwd_vol_idx = -1;
+  BoundaryCondition bc = BoundaryCondition::TRANSMISSION;
 };
 
 struct TriNormal {
@@ -173,22 +194,17 @@ struct TriNormal {
 };
 
 // =============================================================================
-// aethermc::Engine: High-Performance Watertight CAD Geometry Engine
+// aethermc::Engine: Zero-Dependency Watertight CAD Monte Carlo Geometry Engine
 // =============================================================================
 class Engine {
 public:
   Engine() = default;
   explicit Engine(const Config& cfg) : cfg_(cfg) {}
 
-  moab::ErrorCode build_from_moab(
-      moab::Interface* mbi,
-      moab::GeomTopoTool* gtt,
-      const std::vector<moab::EntityHandle>& ordered_vols = {},
-      const std::vector<moab::EntityHandle>& ordered_surfs = {},
-      moab::EntityHandle graveyard_vol = 0);
+  // Build acceleration hierarchy directly from flat geometry/topology arrays (ZERO MOAB/DAGMC!)
+  bool build(const MeshInput& input);
 
-  moab::ErrorCode load_and_build(const std::string& filename);
-
+  // Primary ray-fire query (100% thread-safe, zero heap allocation)
   RayHit ray_fire(
       int32_t vol_idx,
       const double org[3],
@@ -197,21 +213,44 @@ public:
       int32_t exclude_tri_id = -1,
       int ray_orientation = 1) const;
 
+  // OpenMP-parallel batch ray-fire (ideal for Python/NumPy & event-based transport!)
+  void ray_fire_batch(
+      int64_t n_rays,
+      const int32_t* vol_indices,
+      const double* origins,      // 3 * n_rays
+      const double* directions,   // 3 * n_rays
+      const double* max_dists,    // n_rays (nullable -> INF)
+      double* out_dists,          // n_rays
+      int32_t* out_surfs,         // n_rays
+      int32_t* out_next_vols,     // n_rays
+      int32_t* out_tri_ids = nullptr) const;
+
+  // Point-in-volume query (1 = inside, 0 = outside)
   int point_in_volume(
       int32_t vol_idx,
       const double xyz[3],
       const double* uvw = nullptr) const;
 
+  // Global volume location query (O(1) CSDF + single Global BVH8 ray)
   int32_t find_volume(
       const double xyz[3],
       const double* uvw = nullptr) const;
 
+  // OpenMP-parallel batch find_volume
+  void find_volume_batch(
+      int64_t n_pts,
+      const double* points,       // 3 * n_pts
+      const double* dirs,         // 3 * n_pts (nullable)
+      int32_t* out_vols) const;
+
+  // O(1) outward/surface unit normal lookup
   void get_normal(
       int32_t surf_idx,
       const double xyz[3],
       double normal_out[3],
       int32_t last_tri_id = -1) const;
 
+  // Direct O(1) next-volume lookup (with optional non-conformal fallback via find_volume)
   inline int32_t next_volume(int32_t surf_idx, int32_t curr_vol_idx) const {
     const auto& s = surfaces_[surf_idx];
     if (s.fwd_vol_idx == curr_vol_idx) return s.bwd_vol_idx;
@@ -219,12 +258,22 @@ public:
     return -1;
   }
 
-  // Ultra-fast zero-sqrt collision short-circuit (Per-Volume Inscribed + Anisotropic CSDF!)
+  int32_t resolve_next_volume(
+      int32_t surf_idx,
+      int32_t curr_vol_idx,
+      const double hit_pt[3],
+      const double dir[3]) const;
+
+  // Exact analytical volume & surface area measurement from triangle mesh
+  double measure_volume(int32_t vol_idx) const;
+  double measure_area(int32_t surf_idx) const;
+
+  // Ultra-fast zero-sqrt collision short-circuit (Per-Volume Inscribed + Anisotropic CSDF)
   inline bool can_short_circuit(
       int32_t vol_idx, const double xyz[3], double max_dist) const {
     const VolumeData& vd = volumes_[vol_idx];
 
-    // 1. Per-volume exact inscribed sphere (2 ns!)
+    // 1. Per-volume exact inscribed sphere (2 ns)
     if (vd.has_inscribed_sphere && max_dist < vd.ins_radius) {
       double dx = xyz[0] - vd.ins_center[0];
       double dy = xyz[1] - vd.ins_center[1];
@@ -233,7 +282,7 @@ public:
       if ((dx * dx + dy * dy + dz * dz) < (rem * rem)) return true;
     }
 
-    // 2. Per-volume exact inscribed Z-cylinder (3 ns!)
+    // 2. Per-volume exact inscribed Z-cylinder (3 ns)
     if (vd.has_inscribed_cyl && max_dist < vd.cyl_r_in) {
       if (xyz[2] - vd.cyl_zmin > max_dist && vd.cyl_zmax - xyz[2] > max_dist) {
         double dx = xyz[0] - vd.cyl_cx;
@@ -243,7 +292,7 @@ public:
       }
     }
 
-    // 3. Global Anisotropic CSDF Voxel Grid (3 ns, only for volumes with CSDF interior coverage!)
+    // 3. Global Anisotropic CSDF Voxel Grid (3 ns, per-volume gated!)
     if (vd.use_csdf) {
       const int ix = static_cast<int>((xyz[0] - csdf_min_[0]) * csdf_inv_dx_[0]);
       const int iy = static_cast<int>((xyz[1] - csdf_min_[1]) * csdf_inv_dx_[1]);
@@ -273,6 +322,7 @@ public:
   double ray_fire_surface(
       int32_t surf_idx, const double org[3], const double dir[3]) const;
 
+  // Accessors
   int32_t num_volumes() const { return static_cast<int32_t>(volumes_.size()); }
   int32_t num_surfaces() const { return static_cast<int32_t>(surfaces_.size()); }
   int32_t implicit_complement_idx() const { return implicit_complement_idx_; }
@@ -280,16 +330,6 @@ public:
   const SurfaceData& surface(int32_t idx) const { return surfaces_[idx]; }
   const BuildStats& stats() const { return stats_; }
   const Config& config() const { return cfg_; }
-  int32_t vol_index_by_handle(moab::EntityHandle h) const {
-    auto it = vol_handle_to_idx_.find(h);
-    return it == vol_handle_to_idx_.end() ? -1 : it->second;
-  }
-  int32_t surf_index_by_handle(moab::EntityHandle h) const {
-    auto it = surf_handle_to_idx_.find(h);
-    return it == surf_handle_to_idx_.end() ? -1 : it->second;
-  }
-  moab::Interface* owned_moab() const { return owned_mbi_.get(); }
-  moab::GeomTopoTool* owned_gtt() const { return owned_gtt_.get(); }
 
 private:
   struct RawTri {
@@ -329,13 +369,8 @@ private:
   Config cfg_;
   BuildStats stats_;
 
-  std::unique_ptr<moab::Core> owned_mbi_;
-  std::unique_ptr<moab::GeomTopoTool> owned_gtt_;
-
   std::vector<VolumeData> volumes_;
   std::vector<SurfaceData> surfaces_;
-  std::unordered_map<moab::EntityHandle, int32_t> vol_handle_to_idx_;
-  std::unordered_map<moab::EntityHandle, int32_t> surf_handle_to_idx_;
   int32_t implicit_complement_idx_ = -1;
 
   std::vector<BVH8Node> vol_nodes_;

@@ -683,33 +683,14 @@ static inline void intersect_global_pack8(
 } // anonymous namespace
 
 // =============================================================================
-// Loading & Parallel Building of AetherMC Engine
+// Loading & Parallel Building of AetherMC Engine (ZERO MOAB / ZERO DAGMC!)
 // =============================================================================
 
-moab::ErrorCode Engine::load_and_build(const std::string& filename) {
-  owned_mbi_ = std::make_unique<moab::Core>();
-  moab::ErrorCode rval = owned_mbi_->load_file(filename.c_str());
-  if (rval != moab::MB_SUCCESS) return rval;
-  owned_gtt_ = std::make_unique<moab::GeomTopoTool>(owned_mbi_.get(), false);
-  rval = owned_gtt_->find_geomsets();
-  if (rval != moab::MB_SUCCESS) return rval;
-  rval = owned_gtt_->setup_implicit_complement();
-  if (rval != moab::MB_SUCCESS) return rval;
-  return build_from_moab(owned_mbi_.get(), owned_gtt_.get());
-}
-
-moab::ErrorCode Engine::build_from_moab(
-    moab::Interface* mbi,
-    moab::GeomTopoTool* gtt,
-    const std::vector<moab::EntityHandle>& ordered_vols,
-    const std::vector<moab::EntityHandle>& ordered_surfs,
-    moab::EntityHandle graveyard_vol) {
+bool Engine::build(const MeshInput& input) {
   auto t_total_start = std::chrono::high_resolution_clock::now();
 
   volumes_.clear();
   surfaces_.clear();
-  vol_handle_to_idx_.clear();
-  surf_handle_to_idx_.clear();
   vol_nodes_.clear();
   vol_packs_.clear();
   plane_packs_.clear();
@@ -718,153 +699,102 @@ moab::ErrorCode Engine::build_from_moab(
   tri_normals_.clear();
   csdf_voxels_.clear();
   csdf_enabled_ = false;
+  implicit_complement_idx_ = -1;
   stats_ = BuildStats{};
 
-  moab::ErrorCode rval;
-  std::vector<moab::EntityHandle> vols = ordered_vols;
-  std::vector<moab::EntityHandle> surfs = ordered_surfs;
+  const int32_t n_vols = static_cast<int32_t>(input.volumes.size());
+  const int32_t n_surfs = static_cast<int32_t>(input.surfaces.size());
+  const int32_t n_verts = static_cast<int32_t>(input.vertices.size() / 3);
+  const int32_t n_tris = static_cast<int32_t>(input.triangles.size() / 3);
 
-  if (vols.empty()) {
-    moab::Range vol_range;
-    rval = gtt->get_gsets_by_dimension(3, vol_range);
-    if (rval != moab::MB_SUCCESS) return rval;
-    vols.assign(vol_range.begin(), vol_range.end());
-    moab::EntityHandle ic = 0;
-    if (gtt->get_implicit_complement(ic) == moab::MB_SUCCESS && ic != 0) {
-      auto it = std::find(vols.begin(), vols.end(), ic);
-      if (it != vols.end()) {
-        vols.erase(it);
-        vols.push_back(ic);
-      }
-    }
-  }
-  if (surfs.empty()) {
-    moab::Range surf_range;
-    rval = gtt->get_gsets_by_dimension(2, surf_range);
-    if (rval != moab::MB_SUCCESS) return rval;
-    surfs.assign(surf_range.begin(), surf_range.end());
+  if (n_vols <= 0 || n_surfs <= 0 || n_verts <= 0 || n_tris <= 0 ||
+      static_cast<int32_t>(input.tri_surf_idx.size()) != n_tris) {
+    return false;
   }
 
-  if (graveyard_vol == 0) {
-    moab::Tag name_tag = 0, cat_tag = 0;
-    if (mbi->tag_get_handle("NAME", name_tag) == moab::MB_SUCCESS &&
-        mbi->tag_get_handle("CATEGORY", cat_tag) == moab::MB_SUCCESS) {
-      moab::Range groups;
-      std::string grp_cat = "Group";
-      grp_cat.resize(32, '\0');
-      const void* vals[1] = {grp_cat.c_str()};
-      if (mbi->get_entities_by_type_and_tag(0, moab::MBENTITYSET, &cat_tag, vals, 1, groups) == moab::MB_SUCCESS) {
-        for (auto g : groups) {
-          char name_buf[64] = {0};
-          if (mbi->tag_get_data(name_tag, &g, 1, name_buf) == moab::MB_SUCCESS) {
-            std::string s(name_buf);
-            std::transform(s.begin(), s.end(), s.begin(), ::tolower);
-            if (s.find("graveyard") != std::string::npos) {
-              moab::Range gvols;
-              mbi->get_entities_by_handle(g, gvols);
-              if (!gvols.empty()) graveyard_vol = gvols[0];
-            }
-          }
-        }
-      }
-    }
-  }
-
-  moab::EntityHandle ic_handle = 0;
-  gtt->get_implicit_complement(ic_handle);
-
-  volumes_.resize(vols.size());
-  for (size_t i = 0; i < vols.size(); ++i) {
+  volumes_.resize(n_vols);
+  for (int32_t i = 0; i < n_vols; ++i) {
     auto& vd = volumes_[i];
-    vd.handle = vols[i];
-    vd.vol_idx = static_cast<int32_t>(i);
-    vd.global_id = gtt->global_id(vols[i]);
-    vd.is_implicit_complement = (vols[i] == ic_handle) || gtt->is_implicit_complement(vols[i]);
-    vd.is_graveyard = (graveyard_vol != 0 && vols[i] == graveyard_vol);
-    if (vd.is_implicit_complement) implicit_complement_idx_ = static_cast<int32_t>(i);
-    vol_handle_to_idx_[vols[i]] = static_cast<int32_t>(i);
+    vd.vol_idx = i;
+    vd.global_id = input.volumes[i].global_id > 0 ? input.volumes[i].global_id : (i + 1);
+    vd.material = input.volumes[i].material;
+    vd.is_implicit_complement = input.volumes[i].is_implicit_complement;
+    vd.is_graveyard = input.volumes[i].is_graveyard;
+    if (vd.is_implicit_complement) implicit_complement_idx_ = i;
   }
 
-  surfaces_.resize(surfs.size());
-  for (size_t i = 0; i < surfs.size(); ++i) {
+  surfaces_.resize(n_surfs);
+  for (int32_t i = 0; i < n_surfs; ++i) {
     auto& sd = surfaces_[i];
-    sd.handle = surfs[i];
-    sd.surf_idx = static_cast<int32_t>(i);
-    sd.global_id = gtt->global_id(surfs[i]);
-    moab::EntityHandle fwd_v = 0, bwd_v = 0;
-    if (gtt->get_surface_senses(surfs[i], fwd_v, bwd_v) == moab::MB_SUCCESS) {
-      auto it_f = vol_handle_to_idx_.find(fwd_v);
-      auto it_b = vol_handle_to_idx_.find(bwd_v);
-      sd.fwd_vol_idx = (it_f != vol_handle_to_idx_.end()) ? it_f->second : -1;
-      sd.bwd_vol_idx = (it_b != vol_handle_to_idx_.end()) ? it_b->second : -1;
-    }
-    surf_handle_to_idx_[surfs[i]] = static_cast<int32_t>(i);
+    sd.surf_idx = i;
+    sd.global_id = input.surfaces[i].global_id > 0 ? input.surfaces[i].global_id : (i + 1);
+    sd.fwd_vol_idx = input.surfaces[i].fwd_vol_idx;
+    sd.bwd_vol_idx = input.surfaces[i].bwd_vol_idx;
+    sd.bc = input.surfaces[i].bc;
   }
 
   std::vector<RawTri> global_tris;
-  std::vector<std::vector<RawTri>> per_vol_tris(volumes_.size());
+  global_tris.reserve(n_tris);
+  std::vector<std::vector<RawTri>> per_vol_tris(n_vols);
+  tri_normals_.reserve(n_tris);
 
   int32_t next_tri_id = 0;
-  for (size_t s_idx = 0; s_idx < surfaces_.size(); ++s_idx) {
-    const auto& sd = surfaces_[s_idx];
-    moab::Range tris;
-    rval = mbi->get_entities_by_type(sd.handle, moab::MBTRI, tris);
-    if (rval != moab::MB_SUCCESS) return rval;
+  for (int32_t t = 0; t < n_tris; ++t) {
+    int32_t s_idx = input.tri_surf_idx[t];
+    if (s_idx < 0 || s_idx >= n_surfs) continue;
+    int32_t i0 = input.triangles[3 * t + 0];
+    int32_t i1 = input.triangles[3 * t + 1];
+    int32_t i2 = input.triangles[3 * t + 2];
+    if (i0 < 0 || i0 >= n_verts || i1 < 0 || i1 >= n_verts || i2 < 0 || i2 >= n_verts) continue;
 
+    const double* p0 = &input.vertices[3 * i0];
+    const double* p1 = &input.vertices[3 * i1];
+    const double* p2 = &input.vertices[3 * i2];
+
+    int32_t tid = next_tri_id++;
+    double e1x = p1[0] - p0[0], e1y = p1[1] - p0[1], e1z = p1[2] - p0[2];
+    double e2x = p2[0] - p0[0], e2y = p2[1] - p0[1], e2z = p2[2] - p0[2];
+    double nx = e1y * e2z - e1z * e2y;
+    double ny = e1z * e2x - e1x * e2z;
+    double nz = e1x * e2y - e1y * e2x;
+    double nlen = std::sqrt(nx * nx + ny * ny + nz * nz);
+    if (nlen > 0.0) { nx /= nlen; ny /= nlen; nz /= nlen; }
+    tri_normals_.push_back({nx, ny, nz, s_idx});
+
+    const auto& sd = surfaces_[s_idx];
     int32_t fwd_v = sd.fwd_vol_idx;
     int32_t bwd_v = sd.bwd_vol_idx;
 
-    for (moab::EntityHandle th : tris) {
-      const moab::EntityHandle* conn = nullptr;
-      int len = 0;
-      rval = mbi->get_connectivity(th, conn, len);
-      if (rval != moab::MB_SUCCESS || len != 3) continue;
-      double coords[9];
-      rval = mbi->get_coords(conn, 3, coords);
-      if (rval != moab::MB_SUCCESS) continue;
+    RawTri gt{};
+    gt.v[0][0] = p0[0]; gt.v[0][1] = p0[1]; gt.v[0][2] = p0[2];
+    gt.v[1][0] = p1[0]; gt.v[1][1] = p1[1]; gt.v[1][2] = p1[2];
+    gt.v[2][0] = p2[0]; gt.v[2][1] = p2[1]; gt.v[2][2] = p2[2];
+    gt.surf_idx = s_idx;
+    gt.next_vol = fwd_v;
+    gt.bwd_vol = bwd_v;
+    gt.tri_id = tid;
+    global_tris.push_back(gt);
 
-      int32_t tid = next_tri_id++;
-      double e1x = coords[3] - coords[0], e1y = coords[4] - coords[1], e1z = coords[5] - coords[2];
-      double e2x = coords[6] - coords[0], e2y = coords[7] - coords[1], e2z = coords[8] - coords[2];
-      double nx = e1y * e2z - e1z * e2y;
-      double ny = e1z * e2x - e1x * e2z;
-      double nz = e1x * e2y - e1y * e2x;
-      double nlen = std::sqrt(nx * nx + ny * ny + nz * nz);
-      if (nlen > 0.0) { nx /= nlen; ny /= nlen; nz /= nlen; }
-      tri_normals_.push_back({nx, ny, nz, static_cast<int32_t>(s_idx)});
-
-      RawTri gt{};
-      gt.v[0][0] = coords[0]; gt.v[0][1] = coords[1]; gt.v[0][2] = coords[2];
-      gt.v[1][0] = coords[3]; gt.v[1][1] = coords[4]; gt.v[1][2] = coords[5];
-      gt.v[2][0] = coords[6]; gt.v[2][1] = coords[7]; gt.v[2][2] = coords[8];
-      gt.surf_idx = static_cast<int32_t>(s_idx);
-      gt.next_vol = fwd_v;
-      gt.bwd_vol = bwd_v;
-      gt.tri_id = tid;
-      global_tris.push_back(gt);
-
-      if (fwd_v >= 0) {
-        RawTri vt = gt;
-        vt.next_vol = bwd_v;
-        per_vol_tris[fwd_v].push_back(vt);
-      }
-      if (bwd_v >= 0 && bwd_v != fwd_v) {
-        RawTri vt = gt;
-        std::swap(vt.v[1][0], vt.v[2][0]);
-        std::swap(vt.v[1][1], vt.v[2][1]);
-        std::swap(vt.v[1][2], vt.v[2][2]);
-        vt.next_vol = fwd_v;
-        per_vol_tris[bwd_v].push_back(vt);
-      }
+    if (fwd_v >= 0 && fwd_v < n_vols) {
+      RawTri vt = gt;
+      vt.next_vol = bwd_v;
+      per_vol_tris[fwd_v].push_back(vt);
+    }
+    if (bwd_v >= 0 && bwd_v < n_vols && bwd_v != fwd_v) {
+      RawTri vt = gt;
+      std::swap(vt.v[1][0], vt.v[2][0]);
+      std::swap(vt.v[1][1], vt.v[2][1]);
+      std::swap(vt.v[1][2], vt.v[2][2]);
+      vt.next_vol = fwd_v;
+      per_vol_tris[bwd_v].push_back(vt);
     }
   }
 
-  stats_.num_volumes = static_cast<int32_t>(volumes_.size());
-  stats_.num_surfaces = static_cast<int32_t>(surfaces_.size());
+  stats_.num_volumes = n_vols;
+  stats_.num_surfaces = n_surfs;
   stats_.num_unique_tris = static_cast<int32_t>(global_tris.size());
 
   auto t_bvh_start = std::chrono::high_resolution_clock::now();
-  int n_vols = static_cast<int>(volumes_.size());
   std::vector<PerVolBuildResult> results(n_vols);
 
 #pragma omp parallel for schedule(dynamic, 1)
@@ -931,7 +861,7 @@ moab::ErrorCode Engine::build_from_moab(
       tri_normals_.size() * sizeof(TriNormal) +
       csdf_voxels_.size() * sizeof(CSDFVoxel);
 
-  return moab::MB_SUCCESS;
+  return true;
 }
 
 void Engine::build_single_volume(
@@ -1823,6 +1753,94 @@ double Engine::ray_fire_surface(
     }
   }
   return best_dist;
+}
+
+void Engine::ray_fire_batch(
+    int64_t n_rays,
+    const int32_t* vol_indices,
+    const double* origins,
+    const double* directions,
+    const double* max_dists,
+    double* out_dists,
+    int32_t* out_surfs,
+    int32_t* out_next_vols,
+    int32_t* out_tri_ids) const {
+#pragma omp parallel for schedule(static)
+  for (int64_t i = 0; i < n_rays; ++i) {
+    double md = max_dists ? max_dists[i] : INF_D;
+    RayHit h = ray_fire(vol_indices[i], &origins[3 * i], &directions[3 * i], md, -1, 1);
+    out_dists[i] = h.dist;
+    out_surfs[i] = h.surf_idx;
+    out_next_vols[i] = h.next_vol_idx;
+    if (out_tri_ids) out_tri_ids[i] = h.tri_id;
+  }
+}
+
+void Engine::find_volume_batch(
+    int64_t n_pts,
+    const double* points,
+    const double* dirs,
+    int32_t* out_vols) const {
+#pragma omp parallel for schedule(static)
+  for (int64_t i = 0; i < n_pts; ++i) {
+    const double* d = dirs ? &dirs[3 * i] : nullptr;
+    out_vols[i] = find_volume(&points[3 * i], d);
+  }
+}
+
+int32_t Engine::resolve_next_volume(
+    int32_t surf_idx,
+    int32_t curr_vol_idx,
+    const double hit_pt[3],
+    const double dir[3]) const {
+  int32_t nv = next_volume(surf_idx, curr_vol_idx);
+  if (nv >= 0) return nv;
+  // Non-conformal fallback: nudge slightly past surface along dir and resolve via CSDF + Global BVH8
+  double scale = (curr_vol_idx >= 0 && curr_vol_idx < num_volumes()) ? volumes_[curr_vol_idx].diag_scale : 1.0;
+  double eps = 1e-8 * std::max(scale, 1.0);
+  double probe[3] = {hit_pt[0] + eps * dir[0], hit_pt[1] + eps * dir[1], hit_pt[2] + eps * dir[2]};
+  return find_volume(probe, dir);
+}
+
+double Engine::measure_volume(int32_t vol_idx) const {
+  if (vol_idx < 0 || vol_idx >= num_volumes()) return 0.0;
+  const VolumeData& vd = volumes_[vol_idx];
+  if (vd.is_implicit_complement || vd.num_tris == 0) return 0.0;
+  double sum6 = 0.0;
+  for (int32_t p = 0; p < vd.pack_count; ++p) {
+    const TriPack8& pk = vol_packs_[vd.pack_offset + p];
+    for (int i = 0; i < pk.count; ++i) {
+      double ax = pk.v[0][0][i], ay = pk.v[0][1][i], az = pk.v[0][2][i];
+      double bx = pk.v[1][0][i] - ax, by = pk.v[1][1][i] - ay, bz = pk.v[1][2][i] - az;
+      double cx = pk.v[2][0][i] - ax, cy = pk.v[2][1][i] - ay, cz = pk.v[2][2][i] - az;
+      double cross_x = by * cz - bz * cy;
+      double cross_y = bz * cx - bx * cz;
+      double cross_z = bx * cy - by * cx;
+      sum6 += ax * cross_x + ay * cross_y + az * cross_z;
+    }
+  }
+  return sum6 / 6.0;
+}
+
+double Engine::measure_area(int32_t surf_idx) const {
+  if (surf_idx < 0 || surf_idx >= num_surfaces()) return 0.0;
+  double sum2 = 0.0;
+  for (const auto& pk : global_packs_) {
+    for (int i = 0; i < pk.count; ++i) {
+      if (pk.surf_idx[i] != surf_idx) continue;
+      double bx = pk.v[1][0][i] - pk.v[0][0][i];
+      double by = pk.v[1][1][i] - pk.v[0][1][i];
+      double bz = pk.v[1][2][i] - pk.v[0][2][i];
+      double cx = pk.v[2][0][i] - pk.v[0][0][i];
+      double cy = pk.v[2][1][i] - pk.v[0][1][i];
+      double cz = pk.v[2][2][i] - pk.v[0][2][i];
+      double nx = by * cz - bz * cy;
+      double ny = bz * cx - bx * cz;
+      double nz = bx * cy - by * cx;
+      sum2 += std::sqrt(nx * nx + ny * ny + nz * nz);
+    }
+  }
+  return 0.5 * sum2;
 }
 
 } // namespace aethermc

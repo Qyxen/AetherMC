@@ -83,6 +83,96 @@ static void run_model_benchmark(
   auto t_dd1 = std::chrono::high_resolution_clock::now();
   double build_dd_ms = std::chrono::duration<double, std::milli>(t_dd1 - t_dd0).count();
 
+  // Convert MOAB mesh into zero-dependency aethermc::MeshInput
+  aethermc::MeshInput mesh_in;
+  std::vector<moab::EntityHandle> dd_vols_ordered;
+  std::vector<moab::EntityHandle> dd_surfs_ordered;
+  {
+    moab::Range vr, sr;
+    gtt_dd->get_gsets_by_dimension(3, vr);
+    gtt_dd->get_gsets_by_dimension(2, sr);
+    dd_vols_ordered.assign(vr.begin(), vr.end());
+    moab::EntityHandle ic = 0;
+    if (gtt_dd->get_implicit_complement(ic) == moab::MB_SUCCESS && ic != 0) {
+      auto it = std::find(dd_vols_ordered.begin(), dd_vols_ordered.end(), ic);
+      if (it != dd_vols_ordered.end()) {
+        dd_vols_ordered.erase(it);
+        dd_vols_ordered.push_back(ic);
+      }
+    }
+    dd_surfs_ordered.assign(sr.begin(), sr.end());
+
+    // Detect graveyard
+    moab::EntityHandle gy_vol = 0;
+    moab::Tag name_tag = 0, cat_tag = 0;
+    if (mbi_dd.tag_get_handle("NAME", name_tag) == moab::MB_SUCCESS &&
+        mbi_dd.tag_get_handle("CATEGORY", cat_tag) == moab::MB_SUCCESS) {
+      moab::Range groups;
+      std::string grp_cat = "Group";
+      grp_cat.resize(32, '\0');
+      const void* vals[1] = {grp_cat.c_str()};
+      if (mbi_dd.get_entities_by_type_and_tag(0, moab::MBENTITYSET, &cat_tag, vals, 1, groups) == moab::MB_SUCCESS) {
+        for (auto g : groups) {
+          char nb[64] = {0};
+          if (mbi_dd.tag_get_data(name_tag, &g, 1, nb) == moab::MB_SUCCESS) {
+            std::string s(nb);
+            std::transform(s.begin(), s.end(), s.begin(), ::tolower);
+            if (s.find("graveyard") != std::string::npos) {
+              moab::Range gvols;
+              mbi_dd.get_entities_by_handle(g, gvols);
+              if (!gvols.empty()) gy_vol = gvols[0];
+            }
+          }
+        }
+      }
+    }
+
+    std::unordered_map<moab::EntityHandle, int32_t> vh_to_idx;
+    mesh_in.volumes.resize(dd_vols_ordered.size());
+    for (size_t i = 0; i < dd_vols_ordered.size(); ++i) {
+      vh_to_idx[dd_vols_ordered[i]] = static_cast<int32_t>(i);
+      mesh_in.volumes[i].global_id = gtt_dd->global_id(dd_vols_ordered[i]);
+      mesh_in.volumes[i].is_implicit_complement = (dd_vols_ordered[i] == ic) || gtt_dd->is_implicit_complement(dd_vols_ordered[i]);
+      mesh_in.volumes[i].is_graveyard = (gy_vol != 0 && dd_vols_ordered[i] == gy_vol);
+    }
+
+    mesh_in.surfaces.resize(dd_surfs_ordered.size());
+    std::unordered_map<moab::EntityHandle, int32_t> vert_map;
+    for (size_t s = 0; s < dd_surfs_ordered.size(); ++s) {
+      mesh_in.surfaces[s].global_id = gtt_dd->global_id(dd_surfs_ordered[s]);
+      moab::EntityHandle fv = 0, bv = 0;
+      if (gtt_dd->get_surface_senses(dd_surfs_ordered[s], fv, bv) == moab::MB_SUCCESS) {
+        mesh_in.surfaces[s].fwd_vol_idx = vh_to_idx.count(fv) ? vh_to_idx[fv] : -1;
+        mesh_in.surfaces[s].bwd_vol_idx = vh_to_idx.count(bv) ? vh_to_idx[bv] : -1;
+      }
+      moab::Range tris;
+      mbi_dd.get_entities_by_type(dd_surfs_ordered[s], moab::MBTRI, tris);
+      for (auto th : tris) {
+        const moab::EntityHandle* conn = nullptr;
+        int len = 0;
+        mbi_dd.get_connectivity(th, conn, len);
+        if (len != 3) continue;
+        for (int k = 0; k < 3; ++k) {
+          auto it = vert_map.find(conn[k]);
+          int32_t vid;
+          if (it == vert_map.end()) {
+            double c[3];
+            mbi_dd.get_coords(&conn[k], 1, c);
+            vid = static_cast<int32_t>(mesh_in.vertices.size() / 3);
+            mesh_in.vertices.push_back(c[0]);
+            mesh_in.vertices.push_back(c[1]);
+            mesh_in.vertices.push_back(c[2]);
+            vert_map[conn[k]] = vid;
+          } else {
+            vid = it->second;
+          }
+          mesh_in.triangles.push_back(vid);
+        }
+        mesh_in.tri_surf_idx.push_back(static_cast<int32_t>(s));
+      }
+    }
+  }
+
   // Build AetherMC configurations (Full + Ablation variants)
   aethermc::Config cfg_full;
   cfg_full.enable_csdf = true;
@@ -91,18 +181,18 @@ static void run_model_benchmark(
   cfg_full.csdf_target_res = 64;
 
   aethermc::Engine aether_full(cfg_full);
-  aether_full.build_from_moab(&mbi_dd, gtt_dd.get());
+  aether_full.build(mesh_in);
 
   aethermc::Config cfg_nocsdf = cfg_full;
   cfg_nocsdf.enable_csdf = false;
   aethermc::Engine aether_nocsdf(cfg_nocsdf);
-  aether_nocsdf.build_from_moab(&mbi_dd, gtt_dd.get());
+  aether_nocsdf.build(mesh_in);
 
   aethermc::Config cfg_bvh_only = cfg_full;
   cfg_bvh_only.enable_csdf = false;
   cfg_bvh_only.enable_convex_fastpath = false;
   aethermc::Engine aether_bvh_only(cfg_bvh_only);
-  aether_bvh_only.build_from_moab(&mbi_dd, gtt_dd.get());
+  aether_bvh_only.build(mesh_in);
 
   const auto& st = aether_full.stats();
   std::cout << std::fixed << std::setprecision(2);
@@ -129,7 +219,7 @@ static void run_model_benchmark(
     for (auto h : r) gid_to_moab_vol[gtt_moab->global_id(h)] = h;
   }
   for (int v = 0; v < st.num_volumes; ++v) {
-    dd_vols[v] = aether_full.volume(v).handle;
+    dd_vols[v] = dd_vols_ordered[v];
     int gid = aether_full.volume(v).global_id;
     moab_vols[v] = gid_to_moab_vol.count(gid) ? gid_to_moab_vol[gid] : 0;
   }
