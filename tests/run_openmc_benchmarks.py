@@ -11,20 +11,20 @@ Across:
   - PWR 7x7 Fuel Assembly (Eigenvalue k_eff, 49 fuel pins + hollow clad, 35k tris)
 """
 
+import argparse
 import os
 import re
 import shutil
 import subprocess
+import sys
 import time
 from pathlib import Path
 import numpy as np
 import openmc
 
-XS_XML = "/home/hridoy/openmc_data/endfb-viii.0-hdf5/cross_sections.xml"
-OPENMC_MOAB = "/home/hridoy/miniconda3/envs/openmc-dev/bin/openmc"
-OPENMC_DD_AETHER = "/home/hridoy/Public/openmc/build_dd/bin/openmc"
-MODELS_DIR = Path("/home/hridoy/Public/AetherMC/bench_models")
-WORK_DIR = Path("/home/hridoy/Public/AetherMC/openmc_bench_runs")
+REPO_ROOT = Path(__file__).resolve().parent.parent
+DEFAULT_MODELS_DIR = Path(os.environ.get("AETHERMC_MODELS_DIR", REPO_ROOT / "bench_models"))
+DEFAULT_WORK_DIR = REPO_ROOT / "openmc_bench_runs"
 
 
 def parse_openmc_output(text: str):
@@ -66,7 +66,7 @@ def parse_openmc_output(text: str):
     return res
 
 
-def run_engine(case_dir: Path, label: str, binary: str, extra_env: dict, threads: int = 16):
+def run_engine(case_dir: Path, label: str, binary: str, xs_xml: str, extra_env: dict, threads: int = 16):
     run_dir = case_dir / label
     if run_dir.exists():
         shutil.rmtree(run_dir)
@@ -75,10 +75,11 @@ def run_engine(case_dir: Path, label: str, binary: str, extra_env: dict, threads
         shutil.copy(xml, run_dir / xml.name)
 
     env = os.environ.copy()
-    env["OPENMC_CROSS_SECTIONS"] = XS_XML
+    env["OPENMC_CROSS_SECTIONS"] = xs_xml
     env["OMP_NUM_THREADS"] = str(threads)
-    if binary == OPENMC_DD_AETHER:
-        env["LD_LIBRARY_PATH"] = "/home/hridoy/Public/openmc/build_dd/lib:" + env.get("LD_LIBRARY_PATH", "")
+    bin_lib_dir = Path(binary).resolve().parent.parent / "lib"
+    if bin_lib_dir.is_dir():
+        env["LD_LIBRARY_PATH"] = f"{bin_lib_dir}:{env.get('LD_LIBRARY_PATH', '')}"
     env.update(extra_env)
 
     t0 = time.perf_counter()
@@ -110,9 +111,9 @@ def run_engine(case_dir: Path, label: str, binary: str, extra_env: dict, threads
     return parsed
 
 
-def setup_tokamak_case(case_dir: Path, n_particles: int = 200000):
+def setup_tokamak_case(case_dir: Path, models_dir: Path, xs_xml: str, n_particles: int = 200000):
     case_dir.mkdir(parents=True, exist_ok=True)
-    h5m = str(MODELS_DIR / "tokamak_blanket.h5m")
+    h5m = str(models_dir / "tokamak_blanket.h5m")
 
     # Real ENDF/B-VIII.0 fusion materials
     tungsten = openmc.Material(name="tungsten")
@@ -132,7 +133,7 @@ def setup_tokamak_case(case_dir: Path, n_particles: int = 200000):
     steel.set_density("g/cm3", 7.9)
 
     mats = openmc.Materials([tungsten, lipb, steel])
-    mats.cross_sections = XS_XML
+    mats.cross_sections = xs_xml
     mats.export_to_xml(case_dir / "materials.xml")
 
     dag_univ = openmc.DAGMCUniverse(filename=h5m)
@@ -165,9 +166,9 @@ def setup_tokamak_case(case_dir: Path, n_particles: int = 200000):
     tallies.export_to_xml(case_dir / "tallies.xml")
 
 
-def setup_pebble_bed_case(case_dir: Path, n_particles: int = 20000):
+def setup_pebble_bed_case(case_dir: Path, models_dir: Path, xs_xml: str, n_particles: int = 20000):
     case_dir.mkdir(parents=True, exist_ok=True)
-    h5m = str(MODELS_DIR / "pebble_bed.h5m")
+    h5m = str(models_dir / "pebble_bed.h5m")
 
     uo2 = openmc.Material(name="uo2")
     uo2.add_nuclide("U235", 0.15)
@@ -184,7 +185,7 @@ def setup_pebble_bed_case(case_dir: Path, n_particles: int = 20000):
     graphite.set_density("g/cm3", 1.75)
 
     mats = openmc.Materials([uo2, helium, graphite])
-    mats.cross_sections = XS_XML
+    mats.cross_sections = xs_xml
     mats.export_to_xml(case_dir / "materials.xml")
 
     dag_univ = openmc.DAGMCUniverse(filename=h5m)
@@ -208,9 +209,9 @@ def setup_pebble_bed_case(case_dir: Path, n_particles: int = 20000):
     tallies.export_to_xml(case_dir / "tallies.xml")
 
 
-def setup_pwr_case(case_dir: Path, n_particles: int = 20000):
+def setup_pwr_case(case_dir: Path, models_dir: Path, xs_xml: str, n_particles: int = 20000):
     case_dir.mkdir(parents=True, exist_ok=True)
-    h5m = str(MODELS_DIR / "pwr_assembly.h5m")
+    h5m = str(models_dir / "pwr_assembly.h5m")
 
     uo2 = openmc.Material(name="uo2")
     uo2.add_nuclide("U235", 0.045)
@@ -234,7 +235,7 @@ def setup_pwr_case(case_dir: Path, n_particles: int = 20000):
     steel.set_density("g/cm3", 7.9)
 
     mats = openmc.Materials([uo2, zirc, water, steel])
-    mats.cross_sections = XS_XML
+    mats.cross_sections = xs_xml
     mats.export_to_xml(case_dir / "materials.xml")
 
     dag_univ = openmc.DAGMCUniverse(filename=h5m)
@@ -258,10 +259,34 @@ def setup_pwr_case(case_dir: Path, n_particles: int = 20000):
     tallies.export_to_xml(case_dir / "tallies.xml")
 
 
+def parse_args():
+    p = argparse.ArgumentParser(description="Run OpenMC end-to-end CAD benchmarks (MOAB DAGMC vs Double-Down vs AetherMC).")
+    p.add_argument("--cross-sections", default=os.environ.get("OPENMC_CROSS_SECTIONS"),
+                   help="Path to OpenMC cross_sections.xml (default: $OPENMC_CROSS_SECTIONS)")
+    p.add_argument("--models-dir", type=Path, default=DEFAULT_MODELS_DIR,
+                   help="Directory containing generated .h5m benchmark models")
+    p.add_argument("--work-dir", type=Path, default=DEFAULT_WORK_DIR,
+                   help="Scratch directory for OpenMC benchmark runs")
+    p.add_argument("--openmc-moab", default=os.environ.get("OPENMC_MOAB_BIN", shutil.which("openmc")),
+                   help="Path to OpenMC executable built with MOAB OBBTree DAGMC (optional)")
+    p.add_argument("--openmc-aether", default=os.environ.get("OPENMC_AETHER_BIN", shutil.which("openmc")),
+                   help="Path to OpenMC executable built with Double-Down + AetherMC")
+    p.add_argument("--threads", type=int, default=os.cpu_count() or 8,
+                   help="Number of OpenMP threads (default: all logical CPUs)")
+    return p.parse_args()
+
+
 def run_benchmark_suite():
-    if WORK_DIR.exists():
-        shutil.rmtree(WORK_DIR)
-    WORK_DIR.mkdir(parents=True)
+    args = parse_args()
+    if not args.cross_sections:
+        sys.exit("Error: set OPENMC_CROSS_SECTIONS or pass --cross-sections /path/to/cross_sections.xml")
+    if not args.openmc_aether:
+        sys.exit("Error: could not locate OpenMC binary; pass --openmc-aether /path/to/openmc")
+
+    work_dir = args.work_dir
+    if work_dir.exists():
+        shutil.rmtree(work_dir)
+    work_dir.mkdir(parents=True)
 
     cases = [
         ("1_Tokamak_DT_Fusion_102kTris", setup_tokamak_case, 200000),
@@ -273,12 +298,12 @@ def run_benchmark_suite():
         print("\n" + "=" * 86)
         print(f"  OPENMC FULL ENDF/B-VIII.0 SIMULATION: {cname}")
         print("=" * 86)
-        cdir = WORK_DIR / cname
-        setup_fn(cdir, n_p)
+        cdir = work_dir / cname
+        setup_fn(cdir, args.models_dir, args.cross_sections, n_p)
 
-        r_moab = run_engine(cdir, "moab_dagmc", OPENMC_MOAB, {}, threads=16)
-        r_dd = run_engine(cdir, "double_down", OPENMC_DD_AETHER, {"OPENMC_AETHERMC": "0"}, threads=16)
-        r_ae = run_engine(cdir, "aethermc", OPENMC_DD_AETHER, {"OPENMC_AETHERMC": "1"}, threads=16)
+        r_moab = run_engine(cdir, "moab_dagmc", args.openmc_moab, args.cross_sections, {}, threads=args.threads) if args.openmc_moab else None
+        r_dd = run_engine(cdir, "double_down", args.openmc_aether, args.cross_sections, {"OPENMC_AETHERMC": "0"}, threads=args.threads)
+        r_ae = run_engine(cdir, "aethermc", args.openmc_aether, args.cross_sections, {"OPENMC_AETHERMC": "1"}, threads=args.threads)
 
         if r_ae and r_ae["aether_msg"]:
             print(" ", r_ae["aether_msg"])

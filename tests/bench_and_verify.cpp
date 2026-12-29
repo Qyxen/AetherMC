@@ -10,6 +10,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstdint>
+#include <cstdlib>
 #include <iomanip>
 #include <iostream>
 #include <limits>
@@ -456,8 +457,9 @@ static void run_model_benchmark(
   std::cout << "  (" << std::setprecision(2) << (mt_ae_full / mt_dd) << "x vs DD)\n";
 }
 
-int main() {
-  std::string dir = "/home/hridoy/Public/AetherMC/bench_models";
+int main(int argc, char** argv) {
+  const char* env_dir = std::getenv("AETHERMC_MODELS_DIR");
+  std::string dir = (argc > 1) ? argv[1] : (env_dir ? env_dir : "bench_models");
   // Typical total macroscopic cross sections (cm^-1):
   // PWR UO2/H2O: ~0.4-1.2 cm^-1 (mfp ~ 1-2.5 cm)
   // Tokamak blanket/steel: ~0.2-0.5 cm^-1 (mfp ~ 2-5 cm)

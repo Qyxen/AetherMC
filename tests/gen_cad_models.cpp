@@ -5,7 +5,9 @@
 
 #include <array>
 #include <cmath>
+#include <cstdlib>
 #include <cstring>
+#include <filesystem>
 #include <iostream>
 #include <string>
 #include <vector>
@@ -388,7 +390,9 @@ void build_pebble_bed(const std::string& out_path) {
 } // namespace
 
 int main(int argc, char** argv) {
-  std::string out_dir = (argc > 1) ? argv[1] : "/home/hridoy/Public/AetherMC/bench_models";
+  const char* env_dir = std::getenv("AETHERMC_MODELS_DIR");
+  std::string out_dir = (argc > 1) ? argv[1] : (env_dir ? env_dir : "bench_models");
+  std::filesystem::create_directories(out_dir);
   build_pwr_assembly(out_dir + "/pwr_assembly.h5m");
   build_tokamak_blanket_clean(out_dir + "/tokamak_blanket.h5m");
   build_pebble_bed(out_dir + "/pebble_bed.h5m");
