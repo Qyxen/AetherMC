@@ -1,0 +1,129 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+    paths-ignore:
+      - "docs/**"
+      - "mkdocs.yml"
+      - "README.md"
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  cpp-core:
+    name: C++ Core (${{ matrix.hdf5 }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        hdf5: ["OFF", "ON"]
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install HDF5 (when enabled)
+        if: matrix.hdf5 == 'ON'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libhdf5-dev
+
+      - name: Configure & build libaethermc
+        run: |
+          cmake -S . -B build_cpp \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DAETHERMC_ENABLE_HDF5=${{ matrix.hdf5 }} \
+            -DAETHERMC_BUILD_TESTS=ON
+          cmake --build build_cpp -j $(nproc)
+
+      - name: Run C++ unit tests (CTest)
+        run: ctest --test-dir build_cpp --output-on-failure
+
+  python-api:
+    name: Python API (Python ${{ matrix.python-version }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.10", "3.12"]
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python ${{ matrix.python-version }}
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+
+      - name: Install dependencies & editable package
+        run: |
+          python -m pip install --upgrade pip
+          pip install numpy h5py
+          pip install --no-build-isolation --no-deps -e .
+
+      - name: Run Python API & watertightness unit tests
+        run: python -m unittest discover -s tests -p "test_python_api.py" -v
+
+      - name: Verify pre-generated example STL assets
+        run: |
+          python - <<'PY'
+          import aethermc
+          eng = aethermc.from_stl(
+              {
+                  "fuel": "examples/data/reflected_sphere/fuel.stl",
+                  "water": "examples/data/reflected_sphere/water.stl",
+              },
+              auto_orient=True,
+              auto_graveyard=True,
+          )
+          st = eng.stats()
+          assert st.num_volumes == 4 and st.num_surfaces == 4 and st.num_unique_tris > 2000
+          vol = eng.find_volume([0.0, 0.0, 0.0])
+          hit = eng.ray_fire(vol, [0.0, 0.0, 0.0], [1.0, 0.0, 0.0])
+          assert hit.surf_idx >= 0 and 11.5 < hit.dist < 12.1
+          print(f"STL check OK: {st.num_volumes} vols, dist={hit.dist:.4f} cm")
+          PY
+
+  openmc-integration:
+    name: Zero-MOAB OpenMC Integration
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository with OpenMC submodule
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Install system build dependencies (zero MOAB / zero DAGMC)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            cmake libhdf5-dev libfmt-dev libpugixml-dev libpng-dev zlib1g-dev
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install Python dependencies & aethermc
+        run: |
+          python -m pip install --upgrade pip
+          pip install numpy h5py scipy lxml uncertainties pandas cython setuptools wheel setuptools-scm endf
+          pip install --no-build-isolation --no-deps -e .
+
+      - name: Build zero-MOAB OpenMC with AetherMC enabled
+        run: ./scripts/build_openmc.sh --install-python --jobs $(nproc)
+
+      - name: Run OpenMC integration & zero-data MGXS transport tests
+        run: python tests/test_openmc_integration.py --threads $(nproc)
+
+      - name: Compile & run standalone C ABI embedding example
+        run: |
+          gcc -O2 examples/05_hybrid_csg_and_c_api/embed_aethermc.c \
+            -Iinclude -Lbuild/aethermc -Wl,-rpath,build/aethermc \
+            -laethermc -lm -o embed_demo
+          ./embed_demo contrib/openmc/tests/regression_tests/dagmc/refl/dagmc.h5m

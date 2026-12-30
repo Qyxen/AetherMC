@@ -1,5 +1,8 @@
 # AetherMC
 
+[![CI](https://github.com/Qyxen/AetherMC/actions/workflows/ci.yml/badge.svg)](https://github.com/Qyxen/AetherMC/actions/workflows/ci.yml)
+[![Docs](https://github.com/Qyxen/AetherMC/actions/workflows/docs.yml/badge.svg)](https://qyxen.github.io/AetherMC/)
+
 **AetherMC** (*Adaptive Exact Topological Hierarchy with Explicit Radii*) is a standalone, zero-MOAB, zero-DAGMC, watertight CAD geometry engine designed for high-performance Monte Carlo neutron and photon transport (including native OpenMC integration).
 
 **Documentation:** [Online Docs](https://qyxen.github.io/AetherMC/) · [Home](docs/index.md) · [Installation](docs/installation.md) · [Examples](docs/examples/index.md) · [Benchmarks](docs/benchmarks.md)

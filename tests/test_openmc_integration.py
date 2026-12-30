@@ -174,6 +174,148 @@ print('PY_OK', u.material_names, u.bounding_box)
         self.assertEqual(res.returncode, 0, res.stderr)
         self.assertIn("PY_OK", res.stdout)
 
+    def test_02b_multigroup_transport_stl_refl_and_hybrid(self):
+        """Zero-data multi-group OpenMC transport for STL->.amc, .h5m reflective BCs, and hybrid CSG+CAD (runs in CI!)."""
+        try:
+            import openmc
+            import openmc.mgxs
+            import aethermc
+        except ImportError as exc:
+            self.skipTest(f"openmc/aethermc Python packages not installed: {exc}")
+
+        if not hasattr(openmc, "AetherMCUniverse"):
+            self.skipTest("Patched openmc.AetherMCUniverse not installed in active Python")
+
+        stl_refl_dir = REPO_ROOT / "examples" / "data" / "reflected_sphere"
+        stl_hybrid = REPO_ROOT / "examples" / "data" / "hybrid_sphere" / "fuel_sphere.stl"
+        if not (stl_refl_dir.exists() and stl_hybrid.exists()):
+            self.skipTest("Example STL assets not present")
+
+        with tempfile.TemporaryDirectory() as td:
+            d = Path(td)
+            # Build tiny 1-group MGXS HDF5 library (needs no external ENDF data)
+            groups = openmc.mgxs.EnergyGroups([0.0, 20.0e6])
+            xs_list = []
+            for name in ("fuel",):
+                xs = openmc.XSdata(name, groups)
+                xs.order = 0
+                xs.set_total([0.35])
+                xs.set_absorption([0.15])
+                xs.set_fission([0.10])
+                xs.set_nu_fission([0.25])
+                xs.set_chi([1.0])
+                xs.set_scatter_matrix([[[0.20]]])
+                xs_list.append(xs)
+            for name in ("water", "moderator"):
+                xs = openmc.XSdata(name, groups)
+                xs.order = 0
+                xs.set_total([0.40])
+                xs.set_absorption([0.02])
+                xs.set_scatter_matrix([[[0.38]]])
+                xs_list.append(xs)
+
+            mg_lib = openmc.MGXSLibrary(groups)
+            mg_lib.add_xsdatas(xs_list)
+            mg_path = d / "mgxs.h5"
+            mg_lib.export_to_hdf5(mg_path)
+
+            fuel = openmc.Material(name="fuel")
+            fuel.add_macroscopic("fuel")
+            water = openmc.Material(name="water")
+            water.add_macroscopic("water")
+            mod = openmc.Material(name="moderator")
+            mod.add_macroscopic("moderator")
+
+            mats_fw = openmc.Materials([fuel, water])
+            mats_fw.cross_sections = str(mg_path)
+            mats_fm = openmc.Materials([fuel, mod])
+            mats_fm.cross_sections = str(mg_path)
+
+            settings = openmc.Settings()
+            settings.energy_mode = "multi-group"
+            settings.particles = 3000
+            settings.batches = 25
+            settings.inactive = 5
+            settings.seed = 42
+            settings.source = openmc.IndependentSource(space=openmc.stats.Point((0.0, 0.0, 0.0)))
+
+            # 1) Pure STL -> .amc vs analytic CSG sphere
+            eng = aethermc.from_stl(
+                {"fuel": stl_refl_dir / "fuel.stl", "water": stl_refl_dir / "water.stl"},
+                auto_orient=True,
+                auto_graveyard=True,
+            )
+            amc_path = d / "reflected_sphere.amc"
+            eng.export_amc(amc_path)
+
+            ae_dir = d / "mg_stl"
+            ae_dir.mkdir()
+            openmc.Model(openmc.Geometry(openmc.AetherMCUniverse(amc_path)), mats_fw, settings).export_to_xml(ae_dir)
+            out_ae, k_ae, err_ae, _ = _run_openmc(self.openmc_bin, ae_dir, self.threads)
+            self.assertNotIn("lost", out_ae.lower())
+            self.assertIsNotNone(k_ae)
+
+            csg_dir = d / "mg_csg"
+            csg_dir.mkdir()
+            s1 = openmc.Sphere(r=12.0)
+            s2 = openmc.Sphere(r=20.0, boundary_type="vacuum")
+            openmc.Model(
+                openmc.Geometry([openmc.Cell(fill=fuel, region=-s1), openmc.Cell(fill=water, region=+s1 & -s2)]),
+                mats_fw,
+                settings,
+            ).export_to_xml(csg_dir)
+            out_csg, k_csg, _, _ = _run_openmc(self.openmc_bin, csg_dir, self.threads)
+            self.assertNotIn("lost", out_csg.lower())
+            self.assertLess(abs(k_ae - k_csg), 0.02)
+
+            # 2) Hybrid CSG + CAD (no CAD graveyard)
+            eng_hyb = aethermc.from_stl({"fuel": stl_hybrid}, auto_orient=True, auto_graveyard=False)
+            hyb_amc = d / "fuel_sphere.amc"
+            eng_hyb.export_amc(hyb_amc)
+            inner = -openmc.model.RectangularPrism(24.0, 24.0) & +openmc.ZPlane(-12.0) & -openmc.ZPlane(12.0)
+            outer = (
+                -openmc.model.RectangularPrism(36.0, 36.0, boundary_type="vacuum")
+                & +openmc.ZPlane(-18.0, boundary_type="vacuum")
+                & -openmc.ZPlane(18.0, boundary_type="vacuum")
+            )
+            hyb_dir = d / "mg_hybrid"
+            hyb_dir.mkdir()
+            openmc.Model(
+                openmc.Geometry([
+                    openmc.Cell(fill=openmc.AetherMCUniverse(hyb_amc, auto_geom_ids=True), region=inner),
+                    openmc.Cell(fill=water, region=outer & ~inner),
+                ]),
+                mats_fw,
+                settings,
+            ).export_to_xml(hyb_dir)
+            out_hyb, k_hyb, _, _ = _run_openmc(self.openmc_bin, hyb_dir, self.threads)
+            self.assertNotIn("lost", out_hyb.lower())
+            self.assertGreater(k_hyb, 0.8)
+
+            # 3) Official OpenMC .h5m reflective CAD test
+            if REFL_H5M.exists():
+                refl_dir = d / "mg_refl"
+                refl_dir.mkdir()
+                s_refl = openmc.Settings()
+                s_refl.energy_mode = "multi-group"
+                s_refl.particles = 2000
+                s_refl.batches = 20
+                s_refl.inactive = 5
+                s_refl.seed = 1
+                s_refl.source = openmc.IndependentSource(space=openmc.stats.Box([-4, -4, -4], [4, 4, 4]))
+                openmc.Model(
+                    openmc.Geometry(openmc.AetherMCUniverse(REFL_H5M, auto_geom_ids=True)),
+                    mats_fm,
+                    s_refl,
+                ).export_to_xml(refl_dir)
+                out_refl, k_refl, _, _ = _run_openmc(self.openmc_bin, refl_dir, self.threads)
+                self.assertNotIn("lost", out_refl.lower())
+                self.assertGreater(k_refl, 1.0)
+                print(
+                    f"\n  [MGXS CI] STL->AMC k={k_ae:.4f} (CSG {k_csg:.4f}) | "
+                    f"Hybrid k={k_hyb:.4f} | Refl .h5m k={k_refl:.4f} | 0 lost"
+                )
+
     def test_03_stl_to_amc_vs_analytic_csg(self):
         """Pure STL -> .amc -> zero-MOAB OpenMC verified against analytic CSG!"""
         if not os.environ.get("OPENMC_CROSS_SECTIONS"):
