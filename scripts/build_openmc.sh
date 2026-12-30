@@ -119,7 +119,9 @@ EOF
 
 # Overlay standalone AetherMC integration files
 cp -f "${INTEG_DIR}/include/openmc/aether.h" "${OMC_SRC_STAGE}/include/openmc/aether.h"
+cp -f "${INTEG_DIR}/include/openmc/aether_mesh.h" "${OMC_SRC_STAGE}/include/openmc/aether_mesh.h"
 cp -f "${INTEG_DIR}/src/aether.cpp" "${OMC_SRC_STAGE}/src/aether.cpp"
+cp -f "${INTEG_DIR}/src/aether_mesh.cpp" "${OMC_SRC_STAGE}/src/aether_mesh.cpp"
 cp -f "${INTEG_DIR}/python/openmc/aether.py" "${OMC_SRC_STAGE}/openmc/aether.py"
 
 # Apply minimal hook patch (zero edits to dagmc.h / dagmc.cpp)

@@ -18,11 +18,12 @@ index 4290b37..36514c2 100644
  message(STATUS "OPENMC_USE_LIBMESH ${OPENMC_USE_LIBMESH}")
  message(STATUS "OPENMC_USE_MPI ${OPENMC_USE_MPI}")
  message(STATUS "OPENMC_USE_UWUW ${OPENMC_USE_UWUW}")
-@@ -327,6 +329,7 @@ endif()
+@@ -327,6 +329,8 @@ endif()
  #===============================================================================
  
  list(APPEND libopenmc_SOURCES
 +  src/aether.cpp
++  src/aether_mesh.cpp
    src/atomic_mass.cpp
    src/bank.cpp
    src/bateman_solvers.cpp
@@ -468,3 +469,89 @@ index 441d948..16ac56e 100644
              return
  
          surface_id = int(group.name.split('/')[-1].lstrip('surface '))
+diff --git a/openmc/mesh.py b/openmc/mesh.py
+index 6a5c7e1..b42d9a0 100644
+--- a/openmc/mesh.py
++++ b/openmc/mesh.py
+@@ -3096,14 +3096,16 @@ class UnstructuredMesh(MeshBase):
+         self.filename = filename
+         if library is None:
+             extension = Path(self.filename).suffix.lower()
+-            if extension in {'.h5m', '.h5', '.vtk'}:
++            if extension == '.amsh':
++                library = 'aethermc'
++            elif extension in {'.h5m', '.h5', '.vtk'}:
+                 library = 'moab'
+             elif extension in {'.e', '.exo', '.ex2'}:
+                 library = 'libmesh'
+             else:
+                 raise ValueError(
+                     f"Cannot infer mesh library from filename {str(filename)!r}; "
+-                    "specify library='moab' or library='libmesh'.")
++                    "specify library='aethermc', library='moab', or library='libmesh'.")
+         self._volumes = None
+         self._n_elements = None
+         self._conectivity = None
+@@ -3131,7 +3133,7 @@ class UnstructuredMesh(MeshBase):
+ 
+     @library.setter
+     def library(self, lib: str):
+-        cv.check_value('Unstructured mesh library', lib, ('moab', 'libmesh'))
++        cv.check_value('Unstructured mesh library', lib, ('moab', 'libmesh', 'aethermc'))
+         self._library = lib
+ 
+     @property
+diff --git a/src/mesh.cpp b/src/mesh.cpp
+index 98f0d12..1c2e4a7 100644
+--- a/src/mesh.cpp
++++ b/src/mesh.cpp
+@@ -20,6 +20,7 @@
+ #include "openmc/tensor.h"
+ #include <fmt/format.h> // for fmt
+ 
++#include "openmc/aether_mesh.h"
+ #include "openmc/capi.h"
+ #include "openmc/constants.h"
+ #include "openmc/container_util.h"
+@@ -979,6 +980,12 @@ std::unique_ptr<UnstructuredMesh> UnstructuredMesh::create(T dataset)
+   }
+ #endif
+ 
++#ifdef OPENMC_AETHERMC_ENABLED
++  if (mesh_library == AetherMesh::mesh_lib_type) {
++    return make_unique<AetherMesh>(dataset);
++  }
++#endif
++
+   fatal_error(fmt::format("Native unstructured mesh library '{}' is not "
+                           "enabled in this build of OpenMC.",
+     mesh_library));
+@@ -2737,6 +2744,14 @@ extern "C" int openmc_add_unstructured_mesh(const char filename[],
+   }
+ #endif
+ 
++#ifdef OPENMC_AETHERMC_ENABLED
++  if (lib_name == AetherMesh::mesh_lib_type) {
++    model::meshes.push_back(
++      make_unique<AetherMesh>(mesh_file, length_multiplier, mesh_options));
++    valid_lib = true;
++  }
++#endif
++
+   if (!valid_lib) {
+     set_errmsg(fmt::format("Mesh library {} is not supported "
+                            "by this build of OpenMC",
+diff --git a/src/state_point.cpp b/src/state_point.cpp
+index 7a11c9e..91d0e2f 100644
+--- a/src/state_point.cpp
++++ b/src/state_point.cpp
+@@ -355,7 +355,8 @@ extern "C" int openmc_statepoint_write(
+       file_close(file_id);
+   }
+ 
+-#if defined(OPENMC_LIBMESH_ENABLED) || defined(OPENMC_DAGMC_ENABLED)
++#if defined(OPENMC_LIBMESH_ENABLED) || defined(OPENMC_DAGMC_ENABLED) || \
++  defined(OPENMC_AETHERMC_ENABLED)
+   // write unstructured mesh tally files
+   write_unstructured_mesh_results();
+ #endif

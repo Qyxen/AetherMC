@@ -316,6 +316,129 @@ print('PY_OK', u.material_names, u.bounding_box)
                     f"Hybrid k={k_hyb:.4f} | Refl .h5m k={k_refl:.4f} | 0 lost"
                 )
 
+    def test_02c_multigroup_aethermesh_unstructured_tally(self):
+        """Zero-data multi-group OpenMC unstructured tet mesh tally (tracklength + collision, .amsh + .h5m + .vtk)."""
+        try:
+            import openmc
+            import openmc.mgxs
+            import aethermc
+        except ImportError as exc:
+            self.skipTest(f"openmc/aethermc Python packages not installed: {exc}")
+
+        if not hasattr(openmc, "AetherMCUniverse"):
+            self.skipTest("Patched openmc package not installed in active Python")
+
+        with tempfile.TemporaryDirectory() as td:
+            d = Path(td)
+            groups = openmc.mgxs.EnergyGroups([0.0, 20.0e6])
+            xs_fuel = openmc.XSdata("fuel", groups)
+            xs_fuel.order = 0
+            xs_fuel.set_total([0.35])
+            xs_fuel.set_absorption([0.15])
+            xs_fuel.set_fission([0.10])
+            xs_fuel.set_nu_fission([0.25])
+            xs_fuel.set_chi([1.0])
+            xs_fuel.set_scatter_matrix([[[0.20]]])
+            mg_lib = openmc.MGXSLibrary(groups)
+            mg_lib.add_xsdatas([xs_fuel])
+            mg_path = d / "mgxs.h5"
+            mg_lib.export_to_hdf5(mg_path)
+
+            fuel = openmc.Material(name="fuel")
+            fuel.add_macroscopic("fuel")
+            mats = openmc.Materials([fuel])
+            mats.cross_sections = str(mg_path)
+
+            s_outer = openmc.Sphere(r=12.0, boundary_type="vacuum")
+            c_fuel = openmc.Cell(name="fuel", fill=fuel, region=-s_outer)
+            geom = openmc.Geometry([c_fuel])
+
+            settings = openmc.Settings()
+            settings.energy_mode = "multi-group"
+            settings.particles = 2000
+            settings.batches = 10
+            settings.inactive = 2
+            settings.seed = 7
+            settings.source = openmc.IndependentSource(space=openmc.stats.Point((0.0, 0.0, 0.0)))
+
+            # Build tetrahedral mesh covering [-12, 12]^3 in .amsh, .vtk, and .h5m
+            with aethermc.TetMesh.from_box((-12.0, -12.0, -12.0), (12.0, 12.0, 12.0), shape=(6, 6, 6)) as tm:
+                p_amsh = d / "box.amsh"
+                p_vtk = d / "box.vtk"
+                p_h5m = d / "box.h5m"
+                tm.save_amsh(p_amsh)
+                tm.write_vtk(p_vtk)
+                tm.save_h5m(p_h5m)
+                n_tets = tm.num_tets
+
+            # Test .amsh (auto-inferred library='aethermc'), .vtk, and .h5m with both tracklength & collision
+            um_amsh = openmc.UnstructuredMesh(str(p_amsh))  # auto-inferred!
+            self.assertEqual(um_amsh.library, "aethermc")
+            um_amsh.output = True
+            um_vtk = openmc.UnstructuredMesh(str(p_vtk), library="aethermc")
+            um_h5m = openmc.UnstructuredMesh(str(p_h5m), library="aethermc")
+
+            t_tl = openmc.Tally(name="mesh_tl")
+            t_tl.filters = [openmc.MeshFilter(um_amsh)]
+            t_tl.scores = ["flux", "fission"]
+            t_tl.estimator = "tracklength"
+
+            t_col = openmc.Tally(name="mesh_col")
+            t_col.filters = [openmc.MeshFilter(um_vtk)]
+            t_col.scores = ["flux"]
+            t_col.estimator = "collision"
+
+            t_h5m = openmc.Tally(name="mesh_h5m")
+            t_h5m.filters = [openmc.MeshFilter(um_h5m)]
+            t_h5m.scores = ["flux"]
+            t_h5m.estimator = "tracklength"
+
+            t_cell_tl = openmc.Tally(name="cell_tl")
+            t_cell_tl.filters = [openmc.CellFilter([c_fuel])]
+            t_cell_tl.scores = ["flux", "fission"]
+            t_cell_tl.estimator = "tracklength"
+
+            t_cell_col = openmc.Tally(name="cell_col")
+            t_cell_col.filters = [openmc.CellFilter([c_fuel])]
+            t_cell_col.scores = ["flux"]
+            t_cell_col.estimator = "collision"
+
+            run_dir = d / "run_umesh"
+            run_dir.mkdir()
+            openmc.Model(
+                geom, mats, settings, openmc.Tallies([t_tl, t_col, t_h5m, t_cell_tl, t_cell_col])
+            ).export_to_xml(run_dir)
+
+            out, keff, _, _ = _run_openmc(self.openmc_bin, run_dir, self.threads)
+            self.assertNotIn("lost", out.lower())
+            self.assertIsNotNone(keff)
+
+            # Auto-exported C++ VTK file must exist
+            vtk_outs = list(run_dir.glob("tally_*.vtk"))
+            self.assertTrue(len(vtk_outs) >= 1, "Expected native AetherMesh VTK tally output")
+
+            with openmc.StatePoint(run_dir / "statepoint.10.h5") as sp:
+                f_tl = sp.get_tally(name="mesh_tl").get_values(scores=["flux"]).ravel()
+                f_h5m = sp.get_tally(name="mesh_h5m").get_values(scores=["flux"]).ravel()
+                f_col = sp.get_tally(name="mesh_col").get_values(scores=["flux"]).ravel()
+                c_tl = sp.get_tally(name="cell_tl").get_values(scores=["flux"]).sum()
+                c_col = sp.get_tally(name="cell_col").get_values(scores=["flux"]).sum()
+
+                self.assertEqual(f_tl.size, n_tets)
+                self.assertAlmostEqual(float(f_tl.sum()), float(c_tl), delta=1e-10 * float(c_tl))
+                self.assertAlmostEqual(float(f_h5m.sum()), float(c_tl), delta=1e-10 * float(c_tl))
+                self.assertAlmostEqual(float(f_col.sum()), float(c_col), delta=1e-10 * float(c_col))
+                self.assertLess(float(np.max(np.abs(f_tl - f_h5m))), 1e-12)
+
+                # Verify StatePoint UnstructuredMesh metadata (vertices, connectivity, volumes)
+                sp_mesh = sp.meshes[um_amsh.id]
+                self.assertEqual(sp_mesh.n_elements, n_tets)
+                self.assertAlmostEqual(float(sp_mesh.total_volume), 24.0 ** 3, places=6)
+                print(
+                    f"\n  [AetherMesh CI] {n_tets} tets | TL err={abs(f_tl.sum()-c_tl)/c_tl:.2e} | "
+                    f"COL err={abs(f_col.sum()-c_col)/c_col:.2e} | VTK={vtk_outs[0].name}"
+                )
+
     def test_03_stl_to_amc_vs_analytic_csg(self):
         """Pure STL -> .amc -> zero-MOAB OpenMC verified against analytic CSG!"""
         if not os.environ.get("OPENMC_CROSS_SECTIONS"):
