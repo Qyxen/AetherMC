@@ -31,6 +31,8 @@ class AetherMCBuildExt(build_ext):
             str(root / "src" / "aethermc.cpp"),
             str(root / "src" / "aethermc_c.cpp"),
             str(root / "src" / "aethermc_io.cpp"),
+            str(root / "src" / "aethermc_tetmesh.cpp"),
+            str(root / "src" / "aethermc_tetmesh_c.cpp"),
         ]
         include_dir = str(root / "include")
 

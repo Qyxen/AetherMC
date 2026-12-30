@@ -18,6 +18,8 @@ add_library(aethermc SHARED
   src/aethermc.cpp
   src/aethermc_c.cpp
   src/aethermc_io.cpp
+  src/aethermc_tetmesh.cpp
+  src/aethermc_tetmesh_c.cpp
 )
 add_library(AetherMC::aethermc ALIAS aethermc)
 
@@ -60,6 +62,14 @@ if(AETHERMC_BUILD_TESTS)
   add_executable(test_aethermc_core tests/test_core.cpp)
   target_link_libraries(test_aethermc_core PRIVATE aethermc)
   add_test(NAME test_aethermc_core COMMAND test_aethermc_core)
+
+  add_executable(test_aethermc_tetmesh tests/test_tetmesh.cpp)
+  target_link_libraries(test_aethermc_tetmesh PRIVATE aethermc)
+  if(AETHERMC_ENABLE_HDF5 AND HDF5_FOUND)
+    target_include_directories(test_aethermc_tetmesh PRIVATE ${HDF5_INCLUDE_DIRS})
+    target_link_libraries(test_aethermc_tetmesh PRIVATE ${HDF5_LIBRARIES})
+  endif()
+  add_test(NAME test_aethermc_tetmesh COMMAND test_aethermc_tetmesh)
 endif()
 
 include(GNUInstallDirs)
