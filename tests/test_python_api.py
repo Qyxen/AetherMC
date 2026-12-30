@@ -191,5 +191,45 @@ class TestAetherMCH5M(unittest.TestCase):
                 self.assertTrue(np.all(np.isfinite(dists)))
 
 
+class TestAetherMCTetMesh(unittest.TestCase):
+    def test_box_tetmesh_and_exact_track_conservation(self):
+        with aethermc.TetMesh.from_box((-5.0, -5.0, -5.0), (5.0, 5.0, 5.0), shape=(6, 6, 6)) as mesh:
+            st = mesh.stats()
+            self.assertEqual(st.num_tets, 6 * 6 * 6 * 6)
+            self.assertAlmostEqual(st.total_volume, 1000.0, places=9)
+            self.assertAlmostEqual(float(np.sum(mesh.volumes())), 1000.0, places=9)
+
+            # Interior & exterior point location
+            self.assertGreaterEqual(mesh.find_element([0.1, -0.2, 0.3]), 0)
+            self.assertEqual(mesh.find_element([9.0, 0.0, 0.0]), -1)
+
+            pts = np.array([[0.0, 0.0, 0.0], [4.5, -4.5, 4.5], [10.0, 0.0, 0.0]])
+            tids = mesh.find_element_batch(pts)
+            self.assertGreaterEqual(tids[0], 0)
+            self.assertGreaterEqual(tids[1], 0)
+            self.assertEqual(tids[2], -1)
+
+            # Track crossing straight through the box
+            c_tids, c_lens = mesh.track_segments([-8.0, 1.23, -2.45], [8.0, 1.23, -2.45])
+            self.assertGreater(len(c_tids), 0)
+            self.assertAlmostEqual(float(np.sum(c_lens)), 10.0, places=10)
+
+    def test_amsh_vtk_and_h5m_roundtrip(self):
+        with tempfile.TemporaryDirectory() as td:
+            td = Path(td)
+            with aethermc.TetMesh.from_box((0.0, 0.0, 0.0), (2.0, 2.0, 2.0), shape=(3, 3, 3)) as mesh:
+                p_amsh = td / "box.amsh"
+                p_vtk = td / "box.vtk"
+                p_h5m = td / "box.h5m"
+                mesh.save_amsh(p_amsh)
+                mesh.write_vtk(p_vtk, {"flux": np.linspace(1.0, 2.0, mesh.num_tets)})
+                mesh.save_h5m(p_h5m)
+
+                for path in (p_amsh, p_vtk, p_h5m):
+                    with aethermc.TetMesh.from_file(path) as m2:
+                        self.assertEqual(m2.num_tets, mesh.num_tets)
+                        self.assertAlmostEqual(m2.stats().total_volume, 8.0, places=9)
+
+
 if __name__ == "__main__":
     unittest.main()

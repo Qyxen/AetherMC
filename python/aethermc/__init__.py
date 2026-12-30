@@ -15,6 +15,7 @@ from .engine import (
 from .io_amc import from_amc, load_amc_arrays, save_amc
 from .io_h5m import from_h5m, load_h5m_arrays
 from .io_stl import from_stl, load_stl_arrays, read_stl_triangles, write_stl_binary
+from .tetmesh import TetMesh, TetMeshStats
 
 __version__ = "0.1.0"
 
@@ -46,6 +47,8 @@ __all__ = [
     "Engine",
     "RayHit",
     "SurfaceInfo",
+    "TetMesh",
+    "TetMeshStats",
     "VolumeInfo",
     "from_amc",
     "from_h5m",

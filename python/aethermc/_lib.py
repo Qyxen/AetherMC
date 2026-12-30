@@ -51,6 +51,17 @@ class CStats(ctypes.Structure):
     ]
 
 
+class CTetMeshStats(ctypes.Structure):
+    _fields_ = [
+        ("num_vertices", ctypes.c_int32),
+        ("num_tets", ctypes.c_int32),
+        ("num_boundary_faces", ctypes.c_int32),
+        ("total_volume", ctypes.c_double),
+        ("build_time_ms", ctypes.c_double),
+        ("memory_bytes", ctypes.c_uint64),
+    ]
+
+
 _LIB = None
 
 
@@ -142,6 +153,65 @@ def get_lib() -> ctypes.CDLL:
 
     lib.aethermc_stats.argtypes = [c_vp]
     lib.aethermc_stats.restype = CStats
+
+    # TetMesh C ABI
+    c_cp = ctypes.c_char_p
+    p_cp = ctypes.POINTER(ctypes.c_char_p)
+    p_p_f64 = ctypes.POINTER(p_f64)
+
+    lib.aethermc_tetmesh_create.argtypes = []
+    lib.aethermc_tetmesh_create.restype = c_vp
+
+    lib.aethermc_tetmesh_destroy.argtypes = [c_vp]
+    lib.aethermc_tetmesh_destroy.restype = None
+
+    lib.aethermc_tetmesh_build.argtypes = [c_vp, c_i32, p_f64, c_i32, p_i32, c_f64]
+    lib.aethermc_tetmesh_build.restype = c_i32
+
+    lib.aethermc_tetmesh_load_file.argtypes = [c_vp, c_cp, c_f64]
+    lib.aethermc_tetmesh_load_file.restype = c_i32
+
+    lib.aethermc_tetmesh_save_amsh.argtypes = [c_vp, c_cp]
+    lib.aethermc_tetmesh_save_amsh.restype = c_i32
+
+    lib.aethermc_tetmesh_write_vtk.argtypes = [c_vp, c_cp, c_i32, p_cp, p_p_f64]
+    lib.aethermc_tetmesh_write_vtk.restype = c_i32
+
+    lib.aethermc_tetmesh_find_element.argtypes = [c_vp, p_f64, p_f64]
+    lib.aethermc_tetmesh_find_element.restype = c_i32
+
+    lib.aethermc_tetmesh_find_element_batch.argtypes = [c_vp, c_i64, p_f64, p_i32]
+    lib.aethermc_tetmesh_find_element_batch.restype = None
+
+    lib.aethermc_tetmesh_track_segments.argtypes = [c_vp, p_f64, p_f64, p_i32, p_f64, c_i32]
+    lib.aethermc_tetmesh_track_segments.restype = c_i32
+
+    lib.aethermc_tetmesh_num_vertices.argtypes = [c_vp]
+    lib.aethermc_tetmesh_num_vertices.restype = c_i32
+
+    lib.aethermc_tetmesh_num_tets.argtypes = [c_vp]
+    lib.aethermc_tetmesh_num_tets.restype = c_i32
+
+    lib.aethermc_tetmesh_num_boundary_faces.argtypes = [c_vp]
+    lib.aethermc_tetmesh_num_boundary_faces.restype = c_i32
+
+    lib.aethermc_tetmesh_volume.argtypes = [c_vp, c_i32]
+    lib.aethermc_tetmesh_volume.restype = c_f64
+
+    lib.aethermc_tetmesh_centroid.argtypes = [c_vp, c_i32, p_f64]
+    lib.aethermc_tetmesh_centroid.restype = None
+
+    lib.aethermc_tetmesh_vertex.argtypes = [c_vp, c_i32, p_f64]
+    lib.aethermc_tetmesh_vertex.restype = None
+
+    lib.aethermc_tetmesh_connectivity.argtypes = [c_vp, c_i32, p_i32]
+    lib.aethermc_tetmesh_connectivity.restype = None
+
+    lib.aethermc_tetmesh_bbox.argtypes = [c_vp, p_f64, p_f64]
+    lib.aethermc_tetmesh_bbox.restype = None
+
+    lib.aethermc_tetmesh_stats.argtypes = [c_vp]
+    lib.aethermc_tetmesh_stats.restype = CTetMeshStats
 
     _LIB = lib
     return _LIB
