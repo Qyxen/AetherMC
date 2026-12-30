@@ -2,6 +2,32 @@
 
 This folder contains all scripts required to reproduce every table in [`docs/benchmarks.md`](../docs/benchmarks.md).
 
+## One-Command Turnkey Scripts (Requires Conda / Miniconda / Anaconda)
+
+Pick one of the two automated scripts below — both auto-detect Conda, create isolated environments, build everything out-of-source, and run the benchmarks:
+
+### Option A — AetherMC & AetherMesh Only (1 Zero-MOAB Env)
+
+Creates a single clean `aethermc` Conda environment (**zero MOAB, zero DAGMC, zero Embree, zero XDG, zero libMesh**), builds zero-MOAB OpenMC, and runs all AetherMC & AetherMesh benchmarks:
+
+```bash
+OPENMC_CROSS_SECTIONS=/path/to/endfb-viii.0-hdf5/cross_sections.xml \
+  ./benchmarks/run_aethermc_only.sh
+```
+
+### Option B — Full 4-Way Comparison (AetherMC + MOAB DAGMC + Double-Down + XDG)
+
+Sets up both the clean zero-MOAB `aethermc` env and an isolated `openmc-baselines` env, builds MOAB DAGMC, Double-Down (Embree 4), and XDG (Embree 4) out-of-source in `build/baselines/`, generates `bench_models/*.h5m`, and reproduces **every single table in `docs/benchmarks.md` (Sections 1–4)**:
+
+```bash
+OPENMC_CROSS_SECTIONS=/path/to/endfb-viii.0-hdf5/cross_sections.xml \
+  ./benchmarks/run_all_baselines.sh
+```
+
+*(Both scripts support `--threads N`, `--jobs N`, `--xs PATH`, `--skip-setup`, and `--help`.)*
+
+---
+
 ## Environments at a Glance
 
 A common question is: **do I need one Conda environment or multiple?**
@@ -19,6 +45,8 @@ A common question is: **do I need one Conda environment or multiple?**
 
 | File | Reproduces |
 |---|---|
+| `run_aethermc_only.sh` | **One-command runner (AetherMC & AetherMesh only)** — creates 1 zero-MOAB Conda env, builds OpenMC + AetherMC, and runs all standalone benchmarks. |
+| `run_all_baselines.sh` | **One-command runner (All 4 engines)** — builds AetherMC + MOAB DAGMC + Double-Down (Embree 4) + XDG (Embree 4), generates `bench_models/*.h5m`, and runs Sections 1–4 side-by-side. |
 | `gen_cad_models.cpp` | Generates the 3 benchmark reactor `.h5m` files (`pwr_assembly.h5m`, `tokamak_blanket.h5m`, `pebble_bed.h5m`) into `bench_models/`. |
 | `run_raw_raytracing.cpp` | **Section 1** — Raw 1T & multi-thread CAD ray-tracing speed, build time, RAM, and zero-miss check (AetherMC standalone, plus optional `-DAETHERMC_BENCH_XDG` side-by-side XDG comparison). |
 | `bench_and_verify.cpp` | **Section 1** — Ray-for-ray cross-check and raw speed comparison against MOAB DAGMC and Double-Down (Embree 4). |

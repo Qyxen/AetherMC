@@ -102,9 +102,23 @@ Measured head-to-head on a continuous-energy ENDF/B-VIII.0 water-reflected $\tex
 
 ## 5. Reproducing the Benchmarks
 
-All benchmark reproduction scripts and full step-by-step environment instructions (single zero-MOAB environment for AetherMC, plus optional MOAB / Double-Down / XDG baseline setup) live in [`benchmarks/README.md`](https://github.com/Qyxen/AetherMC/blob/main/benchmarks/README.md).
+All benchmark reproduction scripts and step-by-step manual instructions live in [`benchmarks/README.md`](https://github.com/Qyxen/AetherMC/blob/main/benchmarks/README.md). If you have **Conda / Miniconda / Anaconda** installed, two one-command scripts automate the full setup and run:
 
-=== "Raw CAD Ray Tracing (Sec. 1)"
+=== "One-Command: AetherMC Only (Zero-MOAB)"
+
+    ```bash
+    OPENMC_CROSS_SECTIONS=/path/to/endfb-viii.0-hdf5/cross_sections.xml \
+      ./benchmarks/run_aethermc_only.sh
+    ```
+
+=== "One-Command: All 4 Engines (MOAB + DD + XDG + AetherMC)"
+
+    ```bash
+    OPENMC_CROSS_SECTIONS=/path/to/endfb-viii.0-hdf5/cross_sections.xml \
+      ./benchmarks/run_all_baselines.sh
+    ```
+
+=== "Manual: Raw CAD Ray Tracing (Sec. 1)"
 
     ```bash
     ./scripts/build_openmc.sh --jobs $(nproc)
