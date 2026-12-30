@@ -63,7 +63,7 @@ jobs:
       - name: Install dependencies & editable package
         run: |
           python -m pip install --upgrade pip
-          pip install numpy h5py
+          pip install setuptools wheel numpy h5py
           pip install --no-build-isolation --no-deps -e .
 
       - name: Run Python API & watertightness unit tests
