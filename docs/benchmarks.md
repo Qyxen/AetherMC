@@ -102,28 +102,57 @@ Measured head-to-head on a continuous-energy ENDF/B-VIII.0 water-reflected $\tex
 
 ## 5. Reproducing the Benchmarks
 
-=== "Integration & Physics Suite"
+All benchmark reproduction scripts live in [`benchmarks/`](https://github.com/Qyxen/AetherMC/tree/main/benchmarks).
+
+=== "Raw CAD Ray Tracing (Sec. 1)"
 
     ```bash
     ./scripts/build_openmc.sh --jobs $(nproc)
+    g++ -O3 -std=c++17 -march=native -fopenmp -Iinclude \
+      benchmarks/run_raw_raytracing.cpp \
+      -Lbuild/aethermc -laethermc -Wl,-rpath,$PWD/build/aethermc \
+      -o build/run_raw_raytracing
+
+    ./build/run_raw_raytracing bench_models/pwr_assembly.h5m 1.5
+    ./build/run_raw_raytracing bench_models/tokamak_blanket.h5m 12.0
+    ./build/run_raw_raytracing bench_models/pebble_bed.h5m 8.0
+    ```
+
+=== "3-Reactor OpenMC (Sec. 2)"
+
+    ```bash
+    # AetherMC standalone
+    OPENMC_CROSS_SECTIONS=/path/to/cross_sections.xml \
+      python benchmarks/run_openmc_benchmarks.py --threads $(nproc)
+
+    # Optional side-by-side vs. MOAB DAGMC & Double-Down
+    OPENMC_CROSS_SECTIONS=/path/to/cross_sections.xml \
+      python benchmarks/run_openmc_benchmarks.py \
+        --openmc-aether ./build/openmc/bin/openmc \
+        --openmc-moab /path/to/openmc_moab \
+        --openmc-dd /path/to/openmc_double_down \
+        --threads $(nproc)
+    ```
+
+=== "STL → `.amc` vs. CSG (Sec. 3)"
+
+    ```bash
     OPENMC_CROSS_SECTIONS=/path/to/cross_sections.xml \
       python tests/test_openmc_integration.py --threads $(nproc)
     ```
 
-=== "3-Reactor Benchmark (AetherMC)"
+=== "TetMesh Tallies (Sec. 4)"
 
     ```bash
+    # AetherMesh standalone
     OPENMC_CROSS_SECTIONS=/path/to/cross_sections.xml \
-      python tests/run_openmc_benchmarks.py --threads $(nproc)
-    ```
+      python benchmarks/run_tetmesh_benchmarks.py --threads $(nproc)
 
-=== "Side-by-Side Comparison (Optional)"
-
-    ```bash
+    # Optional 3-way vs. MOAB & XDG 0.14.1
     OPENMC_CROSS_SECTIONS=/path/to/cross_sections.xml \
-      python tests/run_openmc_benchmarks.py \
+      python benchmarks/run_tetmesh_benchmarks.py \
         --openmc-aether ./build/openmc/bin/openmc \
         --openmc-moab /path/to/openmc_moab \
-        --openmc-dd /path/to/openmc_double_down \
+        --openmc-xdg /path/to/openmc_xdg \
         --threads $(nproc)
     ```
