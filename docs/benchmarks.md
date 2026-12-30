@@ -102,7 +102,7 @@ Measured head-to-head on a continuous-energy ENDF/B-VIII.0 water-reflected $\tex
 
 ## 5. Reproducing the Benchmarks
 
-All benchmark reproduction scripts live in [`benchmarks/`](https://github.com/Qyxen/AetherMC/tree/main/benchmarks).
+All benchmark reproduction scripts and full step-by-step environment instructions (single zero-MOAB environment for AetherMC, plus optional MOAB / Double-Down / XDG baseline setup) live in [`benchmarks/README.md`](https://github.com/Qyxen/AetherMC/blob/main/benchmarks/README.md).
 
 === "Raw CAD Ray Tracing (Sec. 1)"
 
