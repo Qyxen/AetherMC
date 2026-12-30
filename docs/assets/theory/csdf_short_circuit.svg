@@ -1,0 +1,165 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 440" width="960" height="440">
+
+  <defs>
+    <filter id="cardShadow" x="-4%" y="-6%" width="108%" height="116%">
+      <feDropShadow dx="0" dy="3" stdDeviation="6" flood-color="#0F172A" flood-opacity="0.08"/>
+    </filter>
+    <filter id="pillShadow" x="-8%" y="-15%" width="116%" height="140%">
+      <feDropShadow dx="0" dy="1.5" stdDeviation="2.5" flood-color="#0F172A" flood-opacity="0.10"/>
+    </filter>
+    <linearGradient id="bgCanvas" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#F8FAFC"/>
+      <stop offset="100%" stop-color="#F1F5F9"/>
+    </linearGradient>
+    <linearGradient id="gradIndigo" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#4F46E5"/>
+      <stop offset="100%" stop-color="#3730A3"/>
+    </linearGradient>
+    <linearGradient id="gradCyan" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#06B6D4"/>
+      <stop offset="100%" stop-color="#0E7490"/>
+    </linearGradient>
+    <linearGradient id="gradEmerald" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#10B981"/>
+      <stop offset="100%" stop-color="#047857"/>
+    </linearGradient>
+    <linearGradient id="gradAmber" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#F59E0B"/>
+      <stop offset="100%" stop-color="#D97706"/>
+    </linearGradient>
+    <linearGradient id="gradRose" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#F43F5E"/>
+      <stop offset="100%" stop-color="#BE123C"/>
+    </linearGradient>
+    <radialGradient id="safeGlow" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#06B6D4" stop-opacity="0.22"/>
+      <stop offset="80%" stop-color="#06B6D4" stop-opacity="0.10"/>
+      <stop offset="100%" stop-color="#06B6D4" stop-opacity="0.03"/>
+    </radialGradient>
+    <radialGradient id="collGlow" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#10B981" stop-opacity="0.26"/>
+      <stop offset="100%" stop-color="#10B981" stop-opacity="0.06"/>
+    </radialGradient>
+    <marker id="arrSlate" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 9 5 L 1 8.5 z" fill="#475569"/>
+    </marker>
+    <marker id="arrIndigo" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 9 5 L 1 8.5 z" fill="#4F46E5"/>
+    </marker>
+    <marker id="arrCyan" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 9 5 L 1 8.5 z" fill="#0891B2"/>
+    </marker>
+    <marker id="arrEmerald" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 9 5 L 1 8.5 z" fill="#059669"/>
+    </marker>
+    <marker id="arrAmber" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 9 5 L 1 8.5 z" fill="#D97706"/>
+    </marker>
+    <marker id="arrRose" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 9 5 L 1 8.5 z" fill="#E11D48"/>
+    </marker>
+    <marker id="arrGray" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 9 5 L 1 8.5 z" fill="#94A3B8"/>
+    </marker>
+  </defs>
+  <style>
+    text { font-family: Inter, 'DejaVu Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; }
+    .mono { font-family: 'JetBrains Mono', 'DejaVu Sans Mono', ui-monospace, SFMono-Regular, monospace; }
+    .title { font-size: 15px; font-weight: 700; fill: #0F172A; }
+    .subtitle { font-size: 11.5px; font-weight: 500; fill: #475569; }
+    .card-title { font-size: 13.5px; font-weight: 700; fill: #0F172A; }
+    .label { font-size: 11.5px; font-weight: 600; fill: #1E293B; }
+    .small { font-size: 10.5px; font-weight: 500; fill: #475569; }
+    .badge { font-size: 10px; font-weight: 700; fill: #FFFFFF; }
+    .eq { font-family: 'JetBrains Mono', 'DejaVu Sans Mono', ui-monospace, SFMono-Regular, monospace; font-size: 11px; font-weight: 600; fill: #0F172A; }
+  </style>
+
+  <rect x="0" y="0" width="960" height="440" rx="14" fill="url(#bgCanvas)" stroke="#E2E8F0" stroke-width="1.2"/>
+  <text x="28" y="34" class="title">Collision-First Short-Circuiting (CSDF) &amp; Convex Polytope Fast Path</text>
+  <text x="28" y="53" class="subtitle">Exact mathematical short-circuiting for interior collisions + division-free AVX-512 half-space solving</text>
+  <rect x="24" y="70" width="466" height="348" rx="12" fill="#FFFFFF" stroke="#E2E8F0" stroke-width="1.3" filter="url(#cardShadow)"/>
+  <rect x="40" y="86" width="134" height="22" rx="11.0" fill="url(#gradEmerald)" filter="url(#pillShadow)"/>
+  <text x="107.0" y="100.5" text-anchor="middle" font-size="10.0" font-weight="700" fill="#FFFFFF">TIER 1 · CSDF</text>
+
+  <text x="186" y="101" class="card-title">Safe-Ball Short-Circuit Proof</text>
+  <line x1="54.0" y1="124" x2="54.0" y2="330" stroke="#E2E8F0" stroke-width="0.8"/>
+  <line x1="104.5" y1="124" x2="104.5" y2="330" stroke="#E2E8F0" stroke-width="0.8"/>
+  <line x1="155.0" y1="124" x2="155.0" y2="330" stroke="#E2E8F0" stroke-width="0.8"/>
+  <line x1="205.5" y1="124" x2="205.5" y2="330" stroke="#E2E8F0" stroke-width="0.8"/>
+  <line x1="256.0" y1="124" x2="256.0" y2="330" stroke="#E2E8F0" stroke-width="0.8"/>
+  <line x1="306.5" y1="124" x2="306.5" y2="330" stroke="#E2E8F0" stroke-width="0.8"/>
+  <line x1="357.0" y1="124" x2="357.0" y2="330" stroke="#E2E8F0" stroke-width="0.8"/>
+  <line x1="407.5" y1="124" x2="407.5" y2="330" stroke="#E2E8F0" stroke-width="0.8"/>
+  <line x1="458.0" y1="124" x2="458.0" y2="330" stroke="#E2E8F0" stroke-width="0.8"/>
+  <line x1="54" y1="124.0" x2="458" y2="124.0" stroke="#E2E8F0" stroke-width="0.8"/>
+  <line x1="54" y1="165.2" x2="458" y2="165.2" stroke="#E2E8F0" stroke-width="0.8"/>
+  <line x1="54" y1="206.4" x2="458" y2="206.4" stroke="#E2E8F0" stroke-width="0.8"/>
+  <line x1="54" y1="247.6" x2="458" y2="247.6" stroke="#E2E8F0" stroke-width="0.8"/>
+  <line x1="54" y1="288.8" x2="458" y2="288.8" stroke="#E2E8F0" stroke-width="0.8"/>
+  <line x1="54" y1="330.0" x2="458" y2="330.0" stroke="#E2E8F0" stroke-width="0.8"/>
+  <path d="M 444.0,228.0 L 443.5,231.6 L 442.1,235.1 L 439.8,238.7 L 436.5,242.2 L 432.4,245.8 L 427.5,249.4 L 421.9,252.9 L 415.7,256.5 L 408.8,260.1 L 401.5,263.6 L 393.8,267.1 L 385.7,270.7 L 377.5,274.2 L 369.1,277.6 L 360.7,281.1 L 352.2,284.4 L 343.9,287.8 L 335.7,291.0 L 327.7,294.2 L 320.0,297.3 L 312.5,300.3 L 305.3,303.1 L 298.4,305.9 L 291.7,308.4 L 285.3,310.9 L 279.2,313.1 L 273.2,315.2 L 267.4,317.0 L 261.7,318.6 L 256.0,320.0 L 250.3,321.1 L 244.6,322.0 L 238.8,322.6 L 232.8,322.9 L 226.7,322.9 L 220.3,322.6 L 213.6,321.9 L 206.7,321.0 L 199.5,319.7 L 192.0,318.1 L 184.3,316.1 L 176.3,313.8 L 168.1,311.2 L 159.8,308.3 L 151.3,305.1 L 142.9,301.5 L 134.5,297.6 L 126.3,293.5 L 118.2,289.1 L 110.5,284.4 L 103.2,279.5 L 96.3,274.3 L 90.1,269.0 L 84.5,263.5 L 79.6,257.8 L 75.5,252.0 L 72.2,246.1 L 69.9,240.1 L 68.5,234.1 L 68.0,228.0 L 68.5,221.9 L 69.9,215.9 L 72.2,209.9 L 75.5,204.0 L 79.6,198.2 L 84.5,192.5 L 90.1,187.0 L 96.3,181.7 L 103.2,176.5 L 110.5,171.6 L 118.2,166.9 L 126.3,162.5 L 134.5,158.4 L 142.9,154.5 L 151.3,150.9 L 159.8,147.7 L 168.1,144.8 L 176.3,142.2 L 184.3,139.9 L 192.0,137.9 L 199.5,136.3 L 206.7,135.0 L 213.6,134.1 L 220.3,133.4 L 226.7,133.1 L 232.8,133.1 L 238.8,133.4 L 244.6,134.0 L 250.3,134.9 L 256.0,136.0 L 261.7,137.4 L 267.4,139.0 L 273.2,140.8 L 279.2,142.9 L 285.3,145.1 L 291.7,147.6 L 298.4,150.1 L 305.3,152.9 L 312.5,155.7 L 320.0,158.7 L 327.7,161.8 L 335.7,165.0 L 343.9,168.2 L 352.2,171.6 L 360.7,174.9 L 369.1,178.4 L 377.5,181.8 L 385.7,185.3 L 393.8,188.9 L 401.5,192.4 L 408.8,195.9 L 415.7,199.5 L 421.9,203.1 L 427.5,206.6 L 432.4,210.2 L 436.5,213.8 L 439.8,217.3 L 442.1,220.9 L 443.5,224.4 Z" fill="#F8FAFC" fill-opacity="0.82" stroke="#1E293B" stroke-width="2.4"/>
+  <text x="454" y="140" text-anchor="end" font-size="11" font-weight="700" fill="#1E293B">CAD boundary ∂V</text>
+  <rect x="205.5" y="206.4" width="50.5" height="41.2" fill="#EEF2FF" stroke="#4F46E5" stroke-width="1.6"/>
+  <circle cx="230.8" cy="227.0" r="88.3" fill="url(#safeGlow)" stroke="#0891B2" stroke-width="1.8" stroke-dasharray="6,4"/>
+  <circle cx="230.8" cy="227.0" r="4.5" fill="#4F46E5"/>
+  <line x1="230.8" y1="227.0" x2="184.0" y2="301.8" stroke="#0891B2" stroke-width="1.9" marker-end="url(#arrCyan)"/>
+  <text x="219.4" y="274.4" font-size="11.5" font-weight="700" fill="#0E7490">D_safe</text>
+  <line x1="136" y1="184" x2="224.8" y2="223.0" stroke="#4F46E5" stroke-width="1.2" marker-end="url(#arrIndigo)"/>
+  <text x="132" y="180" text-anchor="end" font-size="10.2" font-weight="700" fill="#4F46E5">Voxel center c</text>
+  <circle cx="250.8" cy="215.0" r="40" fill="url(#collGlow)" stroke="#059669" stroke-width="1.4" stroke-dasharray="3,3"/>
+  <circle cx="250.8" cy="215.0" r="4.8" fill="#059669"/>
+  <text x="246.8" y="205.0" text-anchor="end" font-size="11.5" font-weight="700" fill="#047857">r</text>
+  <line x1="250.8" y1="215.0" x2="289.2" y2="203.9" stroke="#059669" stroke-width="2.3" marker-end="url(#arrEmerald)"/>
+  <circle cx="289.2" cy="203.9" r="4.2" fill="#10B981" stroke="#FFFFFF" stroke-width="1.3"/>
+  <rect x="297.19221753243085" y="191.94577405743544" width="134" height="20" rx="10.0" fill="#059669" filter="url(#pillShadow)"/>
+  <text x="364.19221753243085" y="205.3" text-anchor="middle" font-size="9.6" font-weight="700" fill="#FFFFFF">Collision! (~3 ns)</text>
+
+  <line x1="250.8" y1="215.0" x2="324.4" y2="279.6" stroke="#D97706" stroke-width="2.0" stroke-dasharray="5,3" marker-end="url(#arrAmber)"/>
+  <rect x="330.4269614558077" y="269.61969785320434" width="114" height="20" rx="10.0" fill="#D97706" filter="url(#pillShadow)"/>
+  <text x="387.4269614558077" y="282.9" text-anchor="middle" font-size="9.5" font-weight="700" fill="#FFFFFF">Long → BVH8</text>
+
+  <rect x="40" y="346" width="434" height="56" rx="9" fill="#ECFDF5" stroke="#10B981" stroke-width="1.2"/>
+  <text x="257" y="368" text-anchor="middle" class="eq" fill="#065F46">Zero-sqrt Theorem:  ||r − c||² &lt; (D_safe − d_coll)²</text>
+  <text x="257" y="388" text-anchor="middle" font-size="10.5" font-weight="600" fill="#047857">⇒ Mathematically 0 boundary crossings in any direction u (skip BVH)</text>
+  <rect x="506" y="70" width="430" height="348" rx="12" fill="#FFFFFF" stroke="#E2E8F0" stroke-width="1.3" filter="url(#cardShadow)"/>
+  <rect x="522" y="86" width="152" height="22" rx="11.0" fill="url(#gradIndigo)" filter="url(#pillShadow)"/>
+  <text x="598.0" y="100.5" text-anchor="middle" font-size="10.0" font-weight="700" fill="#FFFFFF">TIER 2 · CONVEX</text>
+
+  <text x="686" y="101" class="card-title">AVX-512 PlanePack8 Solver</text>
+  <polygon points="614,286 728,314 826,256 806,154 694,130 596,194" fill="#EEF2FF" stroke="#4F46E5" stroke-width="2.4"/>
+  <line x1="671.0" y1="300.0" x2="664.8" y2="325.2" stroke="#94A3B8" stroke-width="1.8" marker-end="url(#arrGray)"/>
+  <line x1="777.0" y1="285.0" x2="790.2" y2="307.4" stroke="#059669" stroke-width="1.8" marker-end="url(#arrEmerald)"/>
+  <line x1="816.0" y1="205.0" x2="841.5" y2="200.0" stroke="#059669" stroke-width="1.8" marker-end="url(#arrEmerald)"/>
+  <line x1="750.0" y1="142.0" x2="755.4" y2="116.6" stroke="#059669" stroke-width="1.8" marker-end="url(#arrEmerald)"/>
+  <line x1="645.0" y1="162.0" x2="630.8" y2="140.2" stroke="#94A3B8" stroke-width="1.8" marker-end="url(#arrGray)"/>
+  <line x1="605.0" y1="240.0" x2="579.5" y2="245.0" stroke="#94A3B8" stroke-width="1.8" marker-end="url(#arrGray)"/>
+  <line x1="825.6" y1="158.2" x2="625.6" y2="115.3" stroke="#CBD5E1" stroke-width="1.4" stroke-dasharray="4,4"/>
+  <line x1="650.0" y1="240.0" x2="810.7" y2="177.8" stroke="#E11D48" stroke-width="2.6" marker-end="url(#arrRose)"/>
+  <line x1="810.7" y1="177.8" x2="848.6" y2="163.1" stroke="#FDA4AF" stroke-width="1.6" stroke-dasharray="4,3"/>
+  <circle cx="650.0" cy="240.0" r="5" fill="#4F46E5"/>
+  <text x="642.0" y="258.0" text-anchor="end" font-size="11.5" font-weight="700" fill="#4F46E5">r₀</text>
+  <rect x="805.7" y="172.8" width="10" height="10" transform="rotate(45 810.7 177.8)" fill="#E11D48" stroke="#FFFFFF" stroke-width="1.3"/>
+  <text x="796.7" y="163.8" text-anchor="end" font-size="11" font-weight="700" fill="#BE123C">t_exit = min(t_i)</text>
+  <text x="580" y="242" text-anchor="end" font-size="10" font-weight="700" fill="#64748B">n·u ≤ 0</text>
+  <text x="580" y="255" text-anchor="end" font-size="9.5" fill="#94A3B8">(ignored)</text>
+  <text x="854" y="206" font-size="10" font-weight="700" fill="#059669">n·u &gt; 0</text>
+  <text x="854" y="219" font-size="9.5" fill="#047857">(exit planes)</text>
+  <rect x="522" y="346" width="398" height="56" rx="9" fill="#EEF2FF" stroke="#6366F1" stroke-width="1.2"/>
+  <text x="721" y="366" text-anchor="middle" class="eq" fill="#312E81">t_exit = min_{n_i·u &gt; 0} (d_i − n_i·r₀) / (n_i·u)</text>
+  <rect x="542" y="376" width="40" height="17" rx="4" fill="#4F46E5" fill-opacity="0.14" stroke="#6366F1" stroke-width="0.9"/>
+  <text x="562" y="388" text-anchor="middle" class="mono" font-size="8.8" font-weight="700" fill="#3730A3">P0</text>
+  <rect x="587" y="376" width="40" height="17" rx="4" fill="#4F46E5" fill-opacity="0.14" stroke="#6366F1" stroke-width="0.9"/>
+  <text x="607" y="388" text-anchor="middle" class="mono" font-size="8.8" font-weight="700" fill="#3730A3">P1</text>
+  <rect x="632" y="376" width="40" height="17" rx="4" fill="#4F46E5" fill-opacity="0.14" stroke="#6366F1" stroke-width="0.9"/>
+  <text x="652" y="388" text-anchor="middle" class="mono" font-size="8.8" font-weight="700" fill="#3730A3">P2</text>
+  <rect x="677" y="376" width="40" height="17" rx="4" fill="#4F46E5" fill-opacity="0.14" stroke="#6366F1" stroke-width="0.9"/>
+  <text x="697" y="388" text-anchor="middle" class="mono" font-size="8.8" font-weight="700" fill="#3730A3">P3</text>
+  <rect x="722" y="376" width="40" height="17" rx="4" fill="#4F46E5" fill-opacity="0.14" stroke="#6366F1" stroke-width="0.9"/>
+  <text x="742" y="388" text-anchor="middle" class="mono" font-size="8.8" font-weight="700" fill="#3730A3">P4</text>
+  <rect x="767" y="376" width="40" height="17" rx="4" fill="#4F46E5" fill-opacity="0.14" stroke="#6366F1" stroke-width="0.9"/>
+  <text x="787" y="388" text-anchor="middle" class="mono" font-size="8.8" font-weight="700" fill="#3730A3">P5</text>
+  <rect x="812" y="376" width="40" height="17" rx="4" fill="#4F46E5" fill-opacity="0.14" stroke="#6366F1" stroke-width="0.9"/>
+  <text x="832" y="388" text-anchor="middle" class="mono" font-size="8.8" font-weight="700" fill="#3730A3">P6</text>
+  <rect x="857" y="376" width="40" height="17" rx="4" fill="#4F46E5" fill-opacity="0.14" stroke="#6366F1" stroke-width="0.9"/>
+  <text x="877" y="388" text-anchor="middle" class="mono" font-size="8.8" font-weight="700" fill="#3730A3">P7</text>
+</svg>

@@ -1,0 +1,152 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 410" width="960" height="410">
+
+  <defs>
+    <filter id="cardShadow" x="-4%" y="-6%" width="108%" height="116%">
+      <feDropShadow dx="0" dy="3" stdDeviation="6" flood-color="#0F172A" flood-opacity="0.08"/>
+    </filter>
+    <filter id="pillShadow" x="-8%" y="-15%" width="116%" height="140%">
+      <feDropShadow dx="0" dy="1.5" stdDeviation="2.5" flood-color="#0F172A" flood-opacity="0.10"/>
+    </filter>
+    <linearGradient id="bgCanvas" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#F8FAFC"/>
+      <stop offset="100%" stop-color="#F1F5F9"/>
+    </linearGradient>
+    <linearGradient id="gradIndigo" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#4F46E5"/>
+      <stop offset="100%" stop-color="#3730A3"/>
+    </linearGradient>
+    <linearGradient id="gradCyan" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#06B6D4"/>
+      <stop offset="100%" stop-color="#0E7490"/>
+    </linearGradient>
+    <linearGradient id="gradEmerald" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#10B981"/>
+      <stop offset="100%" stop-color="#047857"/>
+    </linearGradient>
+    <linearGradient id="gradAmber" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#F59E0B"/>
+      <stop offset="100%" stop-color="#D97706"/>
+    </linearGradient>
+    <linearGradient id="gradRose" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#F43F5E"/>
+      <stop offset="100%" stop-color="#BE123C"/>
+    </linearGradient>
+    <radialGradient id="safeGlow" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#06B6D4" stop-opacity="0.22"/>
+      <stop offset="80%" stop-color="#06B6D4" stop-opacity="0.10"/>
+      <stop offset="100%" stop-color="#06B6D4" stop-opacity="0.03"/>
+    </radialGradient>
+    <radialGradient id="collGlow" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#10B981" stop-opacity="0.26"/>
+      <stop offset="100%" stop-color="#10B981" stop-opacity="0.06"/>
+    </radialGradient>
+    <marker id="arrSlate" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 9 5 L 1 8.5 z" fill="#475569"/>
+    </marker>
+    <marker id="arrIndigo" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 9 5 L 1 8.5 z" fill="#4F46E5"/>
+    </marker>
+    <marker id="arrCyan" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 9 5 L 1 8.5 z" fill="#0891B2"/>
+    </marker>
+    <marker id="arrEmerald" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 9 5 L 1 8.5 z" fill="#059669"/>
+    </marker>
+    <marker id="arrAmber" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 9 5 L 1 8.5 z" fill="#D97706"/>
+    </marker>
+    <marker id="arrRose" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 9 5 L 1 8.5 z" fill="#E11D48"/>
+    </marker>
+    <marker id="arrGray" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 9 5 L 1 8.5 z" fill="#94A3B8"/>
+    </marker>
+  </defs>
+  <style>
+    text { font-family: Inter, 'DejaVu Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; }
+    .mono { font-family: 'JetBrains Mono', 'DejaVu Sans Mono', ui-monospace, SFMono-Regular, monospace; }
+    .title { font-size: 15px; font-weight: 700; fill: #0F172A; }
+    .subtitle { font-size: 11.5px; font-weight: 500; fill: #475569; }
+    .card-title { font-size: 13.5px; font-weight: 700; fill: #0F172A; }
+    .label { font-size: 11.5px; font-weight: 600; fill: #1E293B; }
+    .small { font-size: 10.5px; font-weight: 500; fill: #475569; }
+    .badge { font-size: 10px; font-weight: 700; fill: #FFFFFF; }
+    .eq { font-family: 'JetBrains Mono', 'DejaVu Sans Mono', ui-monospace, SFMono-Regular, monospace; font-size: 11px; font-weight: 600; fill: #0F172A; }
+  </style>
+
+  <rect x="0" y="0" width="960" height="410" rx="14" fill="url(#bgCanvas)" stroke="#E2E8F0" stroke-width="1.2"/>
+  <text x="28" y="34" class="title">Conventional CAD Ray Tracing vs. AetherMC 5-Tier Adaptive Dispatch</text>
+  <text x="28" y="53" class="subtitle">Physics-geometry co-design routes every neutron step to the fastest exact mathematical solver</text>
+  <rect x="24" y="70" width="912" height="92" rx="12" fill="#FFFFFF" stroke="#FECDD3" stroke-width="1.3" filter="url(#cardShadow)"/>
+  <rect x="40" y="84" width="152" height="22" rx="11.0" fill="#E11D48" filter="url(#pillShadow)"/>
+  <text x="116.0" y="98.5" text-anchor="middle" font-size="10.0" font-weight="700" fill="#FFFFFF">CONVENTIONAL CAD</text>
+
+  <text x="206" y="99" class="small" fill="#64748B">MOAB DAGMC · Double-Down · XDG (unbounded ray first, collision second)</text>
+  <rect x="40" y="116" width="172" height="34" rx="7" fill="#FFF1F2" stroke="#FDA4AF" stroke-width="1.1"/>
+  <text x="126.0" y="130" text-anchor="middle" font-size="10.5" font-weight="700" fill="#1E293B">Particle (r, u)</text>
+  <text x="126.0" y="143" text-anchor="middle" font-size="9.5" fill="#64748B">t_max = ∞ (ignores Σ_t)</text>
+  <rect x="246" y="116" width="260" height="34" rx="7" fill="#FFF1F2" stroke="#FB7185" stroke-width="1.1"/>
+  <text x="376.0" y="130" text-anchor="middle" font-size="10.5" font-weight="700" fill="#1E293B">Full Triangle BVH / OBBTree</text>
+  <text x="376.0" y="143" text-anchor="middle" font-size="9.5" fill="#64748B">200–4,700 ns on EVERY step</text>
+  <rect x="540" y="116" width="172" height="34" rx="7" fill="#F8FAFC" stroke="#CBD5E1" stroke-width="1.1"/>
+  <text x="626.0" y="130" text-anchor="middle" font-size="10.5" font-weight="700" fill="#1E293B">Sample d_coll</text>
+  <text x="626.0" y="143" text-anchor="middle" font-size="9.5" fill="#64748B">-ln(ξ) / Σ_t (too late!)</text>
+  <rect x="746" y="116" width="174" height="34" rx="7" fill="#FEF2F2" stroke="#FCA5A5" stroke-width="1.1"/>
+  <text x="833.0" y="130" text-anchor="middle" font-size="10.5" font-weight="700" fill="#1E293B">40–85% Wasted Work</text>
+  <text x="833.0" y="143" text-anchor="middle" font-size="9.5" fill="#64748B">d_geom discarded on coll.</text>
+  <line x1="214" y1="133" x2="242" y2="133" stroke="#FB7185" stroke-width="1.8" marker-end="url(#arrRose)"/>
+  <line x1="508" y1="133" x2="536" y2="133" stroke="#FB7185" stroke-width="1.8" marker-end="url(#arrRose)"/>
+  <line x1="714" y1="133" x2="742" y2="133" stroke="#FB7185" stroke-width="1.8" marker-end="url(#arrRose)"/>
+  <rect x="24" y="178" width="912" height="210" rx="12" fill="#FFFFFF" stroke="#C7D2FE" stroke-width="1.5" filter="url(#cardShadow)"/>
+  <rect x="40" y="192" width="168" height="22" rx="11.0" fill="url(#gradIndigo)" filter="url(#pillShadow)"/>
+  <text x="124.0" y="206.5" text-anchor="middle" font-size="10.0" font-weight="700" fill="#FFFFFF">AETHERMC 5-TIER</text>
+
+  <text x="222" y="207" class="small" fill="#334155">Collision distance d_coll sampled FIRST → tight upper bound t_max = d_coll dispatches from O(1) to general CAD</text>
+  <rect x="40" y="228" width="206" height="144" rx="10" fill="#ECFDF5" stroke="#10B981" stroke-width="1.3"/>
+  <rect x="50" y="238" width="186" height="20" rx="10.0" fill="url(#gradEmerald)" filter="url(#pillShadow)"/>
+  <text x="143.0" y="251.4" text-anchor="middle" font-size="9.8" font-weight="700" fill="#FFFFFF">TIER 1 · ~3 ns</text>
+
+  <text x="143.0" y="274" text-anchor="middle" font-size="12" font-weight="700" fill="#0F172A">CSDF &amp; Inscribed</text>
+  <text x="54" y="294.0" font-size="10" fill="#334155">• Anisotropic 64³ safe grid</text>
+  <text x="54" y="309.5" font-size="10" fill="#334155">• + inscribed sphere / Z-cyl</text>
+  <text x="54" y="325.0" font-size="10" fill="#334155">• Zero sqrt(), zero BVH</text>
+  <text x="54" y="340.5" font-size="10" fill="#334155">• Short-circuits 40–85% steps</text>
+  <rect x="50" y="348" width="186" height="18" rx="4" fill="#FFFFFF" stroke="#10B981" stroke-opacity="0.45" stroke-width="0.9"/>
+  <text x="143.0" y="360" text-anchor="middle" font-size="9.2" font-weight="700" fill="#0F172A">0 / 600k false positives</text>
+  <line x1="248" y1="300.0" x2="262" y2="300.0" stroke="#64748B" stroke-width="1.8" marker-end="url(#arrSlate)"/>
+  <rect x="264" y="228" width="206" height="144" rx="10" fill="#EEF2FF" stroke="#6366F1" stroke-width="1.3"/>
+  <rect x="274" y="238" width="186" height="20" rx="10.0" fill="url(#gradIndigo)" filter="url(#pillShadow)"/>
+  <text x="367.0" y="251.4" text-anchor="middle" font-size="9.8" font-weight="700" fill="#FFFFFF">TIER 2 · ~12 ns</text>
+
+  <text x="367.0" y="274" text-anchor="middle" font-size="12" font-weight="700" fill="#0F172A">Convex PlanePack8</text>
+  <text x="278" y="294.0" font-size="10" fill="#334155">• Auto-detected convex cells</text>
+  <text x="278" y="309.5" font-size="10" fill="#334155">• ≤ 48 deduplicated planes</text>
+  <text x="278" y="325.0" font-size="10" fill="#334155">• AVX-512 FP64 half-spaces</text>
+  <text x="278" y="340.5" font-size="10" fill="#334155">• No triangles, no BVH</text>
+  <rect x="274" y="348" width="186" height="18" rx="4" fill="#FFFFFF" stroke="#6366F1" stroke-opacity="0.45" stroke-width="0.9"/>
+  <text x="367.0" y="360" text-anchor="middle" font-size="9.2" font-weight="700" fill="#0F172A">Matches native CSG speed</text>
+  <line x1="472" y1="300.0" x2="486" y2="300.0" stroke="#64748B" stroke-width="1.8" marker-end="url(#arrSlate)"/>
+  <rect x="488" y="228" width="206" height="144" rx="10" fill="#ECFEFF" stroke="#06B6D4" stroke-width="1.3"/>
+  <rect x="498" y="238" width="186" height="20" rx="10.0" fill="url(#gradCyan)" filter="url(#pillShadow)"/>
+  <text x="591.0" y="251.4" text-anchor="middle" font-size="9.8" font-weight="700" fill="#FFFFFF">TIER 3 · ~15–35 ns</text>
+
+  <text x="591.0" y="274" text-anchor="middle" font-size="12" font-weight="700" fill="#0F172A">Aether-ASD Analytic</text>
+  <text x="502" y="294.0" font-size="10" fill="#334155">• Spheres, Z-cyls, SoR shells</text>
+  <text x="502" y="309.5" font-size="10" fill="#334155">• 4-condition certified fit</text>
+  <text x="502" y="325.0" font-size="10" fill="#334155">• L1-resident ASDBVH8</text>
+  <text x="502" y="340.5" font-size="10" fill="#334155">• Exact smooth normals</text>
+  <rect x="498" y="348" width="186" height="18" rx="4" fill="#FFFFFF" stroke="#06B6D4" stroke-opacity="0.45" stroke-width="0.9"/>
+  <text x="591.0" y="360" text-anchor="middle" font-size="9.2" font-weight="700" fill="#0F172A">0.0 pcm bias · 16.9× RAM</text>
+  <line x1="696" y1="300.0" x2="710" y2="300.0" stroke="#64748B" stroke-width="1.8" marker-end="url(#arrSlate)"/>
+  <rect x="712" y="228" width="208" height="144" rx="10" fill="#FFFBEB" stroke="#F59E0B" stroke-width="1.3"/>
+  <rect x="722" y="238" width="188" height="20" rx="10.0" fill="url(#gradAmber)" filter="url(#pillShadow)"/>
+  <text x="816.0" y="251.4" text-anchor="middle" font-size="9.8" font-weight="700" fill="#FFFFFF">TIER 4/5 · ~65–110 ns</text>
+
+  <text x="816.0" y="274" text-anchor="middle" font-size="12" font-weight="700" fill="#0F172A">NC-BVH8 + QuadPack8</text>
+  <text x="726" y="294.0" font-size="10" fill="#334155">• 16-tri shared-diag quads</text>
+  <text x="726" y="309.5" font-size="10" fill="#334155">• ±4 ULP conservative BVH8</text>
+  <text x="726" y="325.0" font-size="10" fill="#334155">• 0-byte normal-cone culling</text>
+  <text x="726" y="340.5" font-size="10" fill="#334155">• Any freeform CAD / stellarator</text>
+  <rect x="722" y="348" width="188" height="18" rx="4" fill="#FFFFFF" stroke="#F59E0B" stroke-opacity="0.45" stroke-width="0.9"/>
+  <text x="816.0" y="360" text-anchor="middle" font-size="9.2" font-weight="700" fill="#0F172A">0 / 60k watertight misses</text>
+</svg>

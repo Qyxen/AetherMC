@@ -1,0 +1,163 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 450" width="960" height="450">
+
+  <defs>
+    <filter id="cardShadow" x="-4%" y="-6%" width="108%" height="116%">
+      <feDropShadow dx="0" dy="3" stdDeviation="6" flood-color="#0F172A" flood-opacity="0.08"/>
+    </filter>
+    <filter id="pillShadow" x="-8%" y="-15%" width="116%" height="140%">
+      <feDropShadow dx="0" dy="1.5" stdDeviation="2.5" flood-color="#0F172A" flood-opacity="0.10"/>
+    </filter>
+    <linearGradient id="bgCanvas" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#F8FAFC"/>
+      <stop offset="100%" stop-color="#F1F5F9"/>
+    </linearGradient>
+    <linearGradient id="gradIndigo" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#4F46E5"/>
+      <stop offset="100%" stop-color="#3730A3"/>
+    </linearGradient>
+    <linearGradient id="gradCyan" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#06B6D4"/>
+      <stop offset="100%" stop-color="#0E7490"/>
+    </linearGradient>
+    <linearGradient id="gradEmerald" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#10B981"/>
+      <stop offset="100%" stop-color="#047857"/>
+    </linearGradient>
+    <linearGradient id="gradAmber" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#F59E0B"/>
+      <stop offset="100%" stop-color="#D97706"/>
+    </linearGradient>
+    <linearGradient id="gradRose" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#F43F5E"/>
+      <stop offset="100%" stop-color="#BE123C"/>
+    </linearGradient>
+    <radialGradient id="safeGlow" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#06B6D4" stop-opacity="0.22"/>
+      <stop offset="80%" stop-color="#06B6D4" stop-opacity="0.10"/>
+      <stop offset="100%" stop-color="#06B6D4" stop-opacity="0.03"/>
+    </radialGradient>
+    <radialGradient id="collGlow" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#10B981" stop-opacity="0.26"/>
+      <stop offset="100%" stop-color="#10B981" stop-opacity="0.06"/>
+    </radialGradient>
+    <marker id="arrSlate" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 9 5 L 1 8.5 z" fill="#475569"/>
+    </marker>
+    <marker id="arrIndigo" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 9 5 L 1 8.5 z" fill="#4F46E5"/>
+    </marker>
+    <marker id="arrCyan" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 9 5 L 1 8.5 z" fill="#0891B2"/>
+    </marker>
+    <marker id="arrEmerald" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 9 5 L 1 8.5 z" fill="#059669"/>
+    </marker>
+    <marker id="arrAmber" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 9 5 L 1 8.5 z" fill="#D97706"/>
+    </marker>
+    <marker id="arrRose" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 9 5 L 1 8.5 z" fill="#E11D48"/>
+    </marker>
+    <marker id="arrGray" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 9 5 L 1 8.5 z" fill="#94A3B8"/>
+    </marker>
+  </defs>
+  <style>
+    text { font-family: Inter, 'DejaVu Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; }
+    .mono { font-family: 'JetBrains Mono', 'DejaVu Sans Mono', ui-monospace, SFMono-Regular, monospace; }
+    .title { font-size: 15px; font-weight: 700; fill: #0F172A; }
+    .subtitle { font-size: 11.5px; font-weight: 500; fill: #475569; }
+    .card-title { font-size: 13.5px; font-weight: 700; fill: #0F172A; }
+    .label { font-size: 11.5px; font-weight: 600; fill: #1E293B; }
+    .small { font-size: 10.5px; font-weight: 500; fill: #475569; }
+    .badge { font-size: 10px; font-weight: 700; fill: #FFFFFF; }
+    .eq { font-family: 'JetBrains Mono', 'DejaVu Sans Mono', ui-monospace, SFMono-Regular, monospace; font-size: 11px; font-weight: 600; fill: #0F172A; }
+  </style>
+
+  <rect x="0" y="0" width="960" height="450" rx="14" fill="url(#bgCanvas)" stroke="#E2E8F0" stroke-width="1.2"/>
+  <text x="28" y="34" class="title">Per-Surface Analytic Surface Distillation (Aether-ASD)</text>
+  <text x="28" y="53" class="subtitle">Eliminating polygonal chord-sagitta volume loss &amp; reflective-normal error with zero cracks</text>
+  <rect x="24" y="70" width="424" height="358" rx="12" fill="#FFFFFF" stroke="#E2E8F0" stroke-width="1.3" filter="url(#cardShadow)"/>
+  <rect x="40" y="86" width="148" height="22" rx="11.0" fill="url(#gradCyan)" filter="url(#pillShadow)"/>
+  <text x="114.0" y="100.5" text-anchor="middle" font-size="10.0" font-weight="700" fill="#FFFFFF">ZOOMED ANATOMY</text>
+
+  <text x="198" y="101" class="card-title">Faceted vs. Distilled Arc</text>
+  <path d="M 78.0,340.0 L 92.8,128.5 L 96.5,128.8 L 100.2,129.2 L 103.8,129.6 L 107.5,130.1 L 111.2,130.6 L 114.8,131.2 L 118.5,131.9 L 122.1,132.6 L 125.7,133.4 L 129.3,134.3 L 132.9,135.2 L 136.4,136.2 L 140.0,137.3 L 143.5,138.4 L 147.0,139.6 L 150.5,140.8 L 154.0,142.1 L 157.4,143.4 L 160.8,144.9 L 164.2,146.3 L 167.6,147.9 L 170.9,149.5 L 174.2,151.1 L 177.5,152.8 L 180.8,154.6 L 184.0,156.4 L 187.2,158.3 L 190.3,160.2 L 193.5,162.2 L 196.5,164.2 L 199.6,166.3 L 202.6,168.5 L 205.6,170.7 L 208.5,172.9 L 211.4,175.2 L 214.3,177.6 L 217.1,180.0 L 219.9,182.5 L 222.6,185.0 L 225.3,187.5 L 227.9,190.1 L 230.5,192.7 L 233.0,195.4 L 235.5,198.1 L 238.0,200.9 L 240.4,203.7 L 242.8,206.6 L 245.1,209.5 L 247.3,212.4 L 249.5,215.4 L 251.7,218.4 L 253.8,221.5 L 255.8,224.5 L 257.8,227.7 L 259.7,230.8 L 261.6,234.0 L 263.4,237.2 L 265.2,240.5 L 266.9,243.8 L 268.5,247.1 L 270.1,250.4 L 271.7,253.8 L 273.1,257.2 L 274.6,260.6 L 275.9,264.0 L 277.2,267.5 L 278.4,271.0 L 279.6,274.5 L 280.7,278.0 L 281.8,281.6 L 282.8,285.1 L 283.7,288.7 L 284.6,292.3 L 285.4,295.9 L 286.1,299.5 L 286.8,303.2 L 287.4,306.8 L 287.9,310.5 L 288.4,314.2 L 288.8,317.8 Z" fill="#FFE4E6" stroke="none"/>
+  <path d="M 78.0,340.0 L 92.8,128.5 L 186.1,157.6 L 256.5,225.6 L 288.8,317.8 Z" fill="#EEF2FF" stroke="none"/>
+  <path d="M 92.8,128.5 L 96.5,128.8 L 100.2,129.2 L 103.8,129.6 L 107.5,130.1 L 111.2,130.6 L 114.8,131.2 L 118.5,131.9 L 122.1,132.6 L 125.7,133.4 L 129.3,134.3 L 132.9,135.2 L 136.4,136.2 L 140.0,137.3 L 143.5,138.4 L 147.0,139.6 L 150.5,140.8 L 154.0,142.1 L 157.4,143.4 L 160.8,144.9 L 164.2,146.3 L 167.6,147.9 L 170.9,149.5 L 174.2,151.1 L 177.5,152.8 L 180.8,154.6 L 184.0,156.4 L 187.2,158.3 L 190.3,160.2 L 193.5,162.2 L 196.5,164.2 L 199.6,166.3 L 202.6,168.5 L 205.6,170.7 L 208.5,172.9 L 211.4,175.2 L 214.3,177.6 L 217.1,180.0 L 219.9,182.5 L 222.6,185.0 L 225.3,187.5 L 227.9,190.1 L 230.5,192.7 L 233.0,195.4 L 235.5,198.1 L 238.0,200.9 L 240.4,203.7 L 242.8,206.6 L 245.1,209.5 L 247.3,212.4 L 249.5,215.4 L 251.7,218.4 L 253.8,221.5 L 255.8,224.5 L 257.8,227.7 L 259.7,230.8 L 261.6,234.0 L 263.4,237.2 L 265.2,240.5 L 266.9,243.8 L 268.5,247.1 L 270.1,250.4 L 271.7,253.8 L 273.1,257.2 L 274.6,260.6 L 275.9,264.0 L 277.2,267.5 L 278.4,271.0 L 279.6,274.5 L 280.7,278.0 L 281.8,281.6 L 282.8,285.1 L 283.7,288.7 L 284.6,292.3 L 285.4,295.9 L 286.1,299.5 L 286.8,303.2 L 287.4,306.8 L 287.9,310.5 L 288.4,314.2 L 288.8,317.8" fill="none" stroke="#059669" stroke-width="3.2" stroke-linecap="round"/>
+  <path d="M 92.8,128.5 L 186.1,157.6 L 256.5,225.6 L 288.8,317.8" fill="none" stroke="#D97706" stroke-width="2.4" stroke-dasharray="7,4"/>
+  <circle cx="92.8" cy="128.5" r="4.5" fill="#D97706" stroke="#FFFFFF" stroke-width="1.5"/>
+  <circle cx="186.1" cy="157.6" r="4.5" fill="#D97706" stroke="#FFFFFF" stroke-width="1.5"/>
+  <circle cx="256.5" cy="225.6" r="4.5" fill="#D97706" stroke="#FFFFFF" stroke-width="1.5"/>
+  <circle cx="288.8" cy="317.8" r="4.5" fill="#D97706" stroke="#FFFFFF" stroke-width="1.5"/>
+  <line x1="139.5" y1="143.1" x2="141.2" y2="137.6" stroke="#E11D48" stroke-width="2.2"/>
+  <line x1="145.2" y1="133.6" x2="215" y2="128" stroke="#E11D48" stroke-width="1.2"/>
+  <text x="220" y="126" font-size="10.8" font-weight="700" fill="#BE123C">Missing chord-sagitta</text>
+  <text x="220" y="140" font-size="10" fill="#E11D48">volume ΔV/V = O(h²)</text>
+  <line x1="245.3" y1="209.8" x2="291.0" y2="174.1" stroke="#059669" stroke-width="2.4" marker-end="url(#arrEmerald)"/>
+  <line x1="242.4" y1="212.0" x2="282.7" y2="170.3" stroke="#D97706" stroke-width="2.2" stroke-dasharray="5,3" marker-end="url(#arrAmber)"/>
+  <text x="297.0" y="184.1" font-size="10.8" font-weight="700" fill="#059669">n_ASD (exact)</text>
+  <text x="288.7" y="162.3" font-size="10.5" font-weight="700" fill="#D97706">n_facet (Δθ error)</text>
+  <line x1="78.0" y1="340.0" x2="92.8" y2="128.5" stroke="#94A3B8" stroke-width="1.1" stroke-dasharray="4,4"/>
+  <line x1="78.0" y1="340.0" x2="288.8" y2="317.8" stroke="#94A3B8" stroke-width="1.1" stroke-dasharray="4,4"/>
+  <circle cx="78.0" cy="340.0" r="3.2" fill="#64748B"/>
+  <text x="82.0" y="353.0" font-size="9.5" font-weight="700" fill="#64748B">Center O (radius R)</text>
+  <text x="155" y="280" text-anchor="middle" font-size="12" font-weight="700" fill="#3730A3">Faceted Volume</text>
+  <text x="155" y="296" text-anchor="middle" font-size="10" fill="#6366F1">Inscribed polygon</text>
+  <rect x="40" y="354" width="190" height="56" rx="8" fill="#FFFBEB" stroke="#F59E0B" stroke-width="1.1"/>
+  <text x="135" y="372" text-anchor="middle" font-size="10" font-weight="700" fill="#B45309">Coarse Faceted (640 tris)</text>
+  <text x="135" y="388" text-anchor="middle" class="mono" font-size="9.8" font-weight="700" fill="#92400E">−1,085 pcm · 4.67° err</text>
+  <text x="135" y="402" text-anchor="middle" font-size="9" fill="#B45309">3.38% volume loss</text>
+  <rect x="242" y="354" width="190" height="56" rx="8" fill="#ECFDF5" stroke="#10B981" stroke-width="1.2"/>
+  <text x="337" y="372" text-anchor="middle" font-size="10" font-weight="700" fill="#065F46">Aether-ASD (Exact)</text>
+  <text x="337" y="388" text-anchor="middle" class="mono" font-size="9.8" font-weight="700" fill="#047857">+0.0 pcm · 0.000° err</text>
+  <text x="337" y="402" text-anchor="middle" font-size="9" fill="#059669">Exact radius R &amp; normal</text>
+  <rect x="466" y="70" width="470" height="358" rx="12" fill="#FFFFFF" stroke="#E2E8F0" stroke-width="1.3" filter="url(#cardShadow)"/>
+  <rect x="482" y="86" width="174" height="22" rx="11.0" fill="url(#gradEmerald)" filter="url(#pillShadow)"/>
+  <text x="569.0" y="100.5" text-anchor="middle" font-size="10.0" font-weight="700" fill="#FFFFFF">4-GATE CERTIFICATION</text>
+
+  <text x="668" y="101" class="card-title">Zero-Crack Distillation</text>
+  <rect x="484" y="122" width="434" height="38" rx="8" fill="#EEF2FF" stroke="#6366F1" stroke-width="1.2"/>
+  <text x="701" y="145" text-anchor="middle" font-size="11.5" font-weight="700" fill="#312E81">Input Topological Surface S_k  shared by  (V_fwd, V_bwd)</text>
+  <line x1="701" y1="160" x2="701" y2="177" stroke="#475569" stroke-width="1.8" marker-end="url(#arrSlate)"/>
+  <rect x="484" y="180" width="210" height="40" rx="8" fill="#F8FAFC" stroke="#CBD5E1" stroke-width="1.1"/>
+  <circle cx="503" cy="200" r="10.5" fill="#0891B2" filter="url(#pillShadow)"/>
+  <text x="503" y="203.8" text-anchor="middle" font-size="10.5" font-weight="700" fill="#FFFFFF">1</text>
+
+  <text x="522" y="197" font-size="10.8" font-weight="700" fill="#0F172A">Closed Manifold</text>
+  <text x="522" y="212" font-size="9.6" fill="#475569">0 open boundary edges</text>
+  <rect x="708" y="180" width="210" height="40" rx="8" fill="#F8FAFC" stroke="#CBD5E1" stroke-width="1.1"/>
+  <circle cx="727" cy="200" r="10.5" fill="#0891B2" filter="url(#pillShadow)"/>
+  <text x="727" y="203.8" text-anchor="middle" font-size="10.5" font-weight="700" fill="#FFFFFF">2</text>
+
+  <text x="746" y="197" font-size="10.8" font-weight="700" fill="#0F172A">Vertex Residual</text>
+  <text x="746" y="212" font-size="9.6" fill="#475569">max |f(v_i)| ≤ 10⁻⁴ L</text>
+  <rect x="484" y="228" width="210" height="40" rx="8" fill="#F8FAFC" stroke="#CBD5E1" stroke-width="1.1"/>
+  <circle cx="503" cy="248" r="10.5" fill="#0891B2" filter="url(#pillShadow)"/>
+  <text x="503" y="251.8" text-anchor="middle" font-size="10.5" font-weight="700" fill="#FFFFFF">3</text>
+
+  <text x="522" y="245" font-size="10.8" font-weight="700" fill="#0F172A">Surface Area Parity</text>
+  <text x="522" y="260" font-size="9.6" fill="#475569">|A_mesh − A_ASD| / A ≤ τ</text>
+  <rect x="708" y="228" width="210" height="40" rx="8" fill="#F8FAFC" stroke="#CBD5E1" stroke-width="1.1"/>
+  <circle cx="727" cy="248" r="10.5" fill="#0891B2" filter="url(#pillShadow)"/>
+  <text x="727" y="251.8" text-anchor="middle" font-size="10.5" font-weight="700" fill="#FFFFFF">4</text>
+
+  <text x="746" y="245" font-size="10.8" font-weight="700" fill="#0F172A">Normal Sign Check</text>
+  <text x="746" y="260" font-size="9.6" fill="#475569">Consistent outward orientation</text>
+  <line x1="600" y1="268" x2="586" y2="298" stroke="#059669" stroke-width="2.0" marker-end="url(#arrEmerald)"/>
+  <text x="580" y="288" text-anchor="end" font-size="9.8" font-weight="700" fill="#059669">ALL 4 PASS</text>
+  <line x1="802" y1="268" x2="816" y2="298" stroke="#D97706" stroke-width="2.0" marker-end="url(#arrAmber)"/>
+  <text x="824" y="288" font-size="9.8" font-weight="700" fill="#D97706">ANY FAIL / ASD=0</text>
+  <rect x="484" y="302" width="212" height="108" rx="9" fill="#ECFDF5" stroke="#10B981" stroke-width="1.4"/>
+  <text x="590" y="322" text-anchor="middle" font-size="11.2" font-weight="700" fill="#065F46">Distilled Analytic Surface</text>
+  <text x="496" y="342" font-size="9.9" fill="#047857">• Sphere / ZCyl / FrustumPack8</text>
+  <text x="496" y="358" font-size="9.9" fill="#047857">• L1-resident ASDBVH8</text>
+  <text x="496" y="374" font-size="9.9" fill="#047857">• Up to 16.9× smaller RAM</text>
+  <text x="496" y="390" font-size="9.9" fill="#047857">• Shared f_k(x)=0 → 0 cracks</text>
+  <rect x="708" y="302" width="210" height="108" rx="9" fill="#FFFBEB" stroke="#F59E0B" stroke-width="1.4"/>
+  <text x="813" y="322" text-anchor="middle" font-size="11.2" font-weight="700" fill="#92400E">Freeform Triangle Engine</text>
+  <text x="720" y="342" font-size="9.9" fill="#B45309">• Exact input CAD triangles</text>
+  <text x="720" y="358" font-size="9.9" fill="#B45309">• Watertight QuadPack8</text>
+  <text x="720" y="374" font-size="9.9" fill="#B45309">• 8-wide NC-BVH8 traversal</text>
+  <text x="720" y="390" font-size="9.9" fill="#B45309">• Twisted stellarators &amp; splines</text>
+</svg>

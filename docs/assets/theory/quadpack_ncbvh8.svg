@@ -1,0 +1,152 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 445" width="960" height="445">
+
+  <defs>
+    <filter id="cardShadow" x="-4%" y="-6%" width="108%" height="116%">
+      <feDropShadow dx="0" dy="3" stdDeviation="6" flood-color="#0F172A" flood-opacity="0.08"/>
+    </filter>
+    <filter id="pillShadow" x="-8%" y="-15%" width="116%" height="140%">
+      <feDropShadow dx="0" dy="1.5" stdDeviation="2.5" flood-color="#0F172A" flood-opacity="0.10"/>
+    </filter>
+    <linearGradient id="bgCanvas" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#F8FAFC"/>
+      <stop offset="100%" stop-color="#F1F5F9"/>
+    </linearGradient>
+    <linearGradient id="gradIndigo" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#4F46E5"/>
+      <stop offset="100%" stop-color="#3730A3"/>
+    </linearGradient>
+    <linearGradient id="gradCyan" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#06B6D4"/>
+      <stop offset="100%" stop-color="#0E7490"/>
+    </linearGradient>
+    <linearGradient id="gradEmerald" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#10B981"/>
+      <stop offset="100%" stop-color="#047857"/>
+    </linearGradient>
+    <linearGradient id="gradAmber" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#F59E0B"/>
+      <stop offset="100%" stop-color="#D97706"/>
+    </linearGradient>
+    <linearGradient id="gradRose" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#F43F5E"/>
+      <stop offset="100%" stop-color="#BE123C"/>
+    </linearGradient>
+    <radialGradient id="safeGlow" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#06B6D4" stop-opacity="0.22"/>
+      <stop offset="80%" stop-color="#06B6D4" stop-opacity="0.10"/>
+      <stop offset="100%" stop-color="#06B6D4" stop-opacity="0.03"/>
+    </radialGradient>
+    <radialGradient id="collGlow" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#10B981" stop-opacity="0.26"/>
+      <stop offset="100%" stop-color="#10B981" stop-opacity="0.06"/>
+    </radialGradient>
+    <marker id="arrSlate" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 9 5 L 1 8.5 z" fill="#475569"/>
+    </marker>
+    <marker id="arrIndigo" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 9 5 L 1 8.5 z" fill="#4F46E5"/>
+    </marker>
+    <marker id="arrCyan" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 9 5 L 1 8.5 z" fill="#0891B2"/>
+    </marker>
+    <marker id="arrEmerald" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 9 5 L 1 8.5 z" fill="#059669"/>
+    </marker>
+    <marker id="arrAmber" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 9 5 L 1 8.5 z" fill="#D97706"/>
+    </marker>
+    <marker id="arrRose" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 9 5 L 1 8.5 z" fill="#E11D48"/>
+    </marker>
+    <marker id="arrGray" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 9 5 L 1 8.5 z" fill="#94A3B8"/>
+    </marker>
+  </defs>
+  <style>
+    text { font-family: Inter, 'DejaVu Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; }
+    .mono { font-family: 'JetBrains Mono', 'DejaVu Sans Mono', ui-monospace, SFMono-Regular, monospace; }
+    .title { font-size: 15px; font-weight: 700; fill: #0F172A; }
+    .subtitle { font-size: 11.5px; font-weight: 500; fill: #475569; }
+    .card-title { font-size: 13.5px; font-weight: 700; fill: #0F172A; }
+    .label { font-size: 11.5px; font-weight: 600; fill: #1E293B; }
+    .small { font-size: 10.5px; font-weight: 500; fill: #475569; }
+    .badge { font-size: 10px; font-weight: 700; fill: #FFFFFF; }
+    .eq { font-family: 'JetBrains Mono', 'DejaVu Sans Mono', ui-monospace, SFMono-Regular, monospace; font-size: 11px; font-weight: 600; fill: #0F172A; }
+  </style>
+
+  <rect x="0" y="0" width="960" height="445" rx="14" fill="url(#bgCanvas)" stroke="#E2E8F0" stroke-width="1.2"/>
+  <text x="28" y="34" class="title">Watertight Shared-Diagonal QuadPack8 &amp; Zero-Byte Normal-Cone NC-BVH8</text>
+  <text x="28" y="53" class="subtitle">Bit-exact shared-edge antisymmetry in FP64 (0/60,000 misses) paired with directional subtree culling</text>
+  <rect x="24" y="70" width="446" height="354" rx="12" fill="#FFFFFF" stroke="#E2E8F0" stroke-width="1.3" filter="url(#cardShadow)"/>
+  <rect x="40" y="86" width="150" height="22" rx="11.0" fill="url(#gradIndigo)" filter="url(#pillShadow)"/>
+  <text x="115.0" y="100.5" text-anchor="middle" font-size="10.0" font-weight="700" fill="#FFFFFF">LEAF · QUADPACK8</text>
+
+  <text x="202" y="101" class="card-title">16-Triangle Paired Quads</text>
+  <polygon points="88,256 228,294 344,154" fill="#EEF2FF" stroke="#4F46E5" stroke-width="2.2"/>
+  <polygon points="88,256 344,154 144,128" fill="#ECFEFF" stroke="#0891B2" stroke-width="2.2"/>
+  <line x1="88" y1="256" x2="344" y2="154" stroke="#E11D48" stroke-width="3.6" stroke-linecap="round"/>
+  <circle cx="88" cy="256" r="5" fill="#0F172A" stroke="#FFFFFF" stroke-width="1.5"/>
+  <text x="62" y="272" font-size="11" font-weight="700" fill="#0F172A">A (v₀)</text>
+  <circle cx="228" cy="294" r="5" fill="#0F172A" stroke="#FFFFFF" stroke-width="1.5"/>
+  <text x="240" y="306" font-size="11" font-weight="700" fill="#0F172A">B (v₁)</text>
+  <circle cx="344" cy="154" r="5" fill="#0F172A" stroke="#FFFFFF" stroke-width="1.5"/>
+  <text x="356" y="158" font-size="11" font-weight="700" fill="#0F172A">C (v₂)</text>
+  <circle cx="144" cy="128" r="5" fill="#0F172A" stroke="#FFFFFF" stroke-width="1.5"/>
+  <text x="116" y="120" font-size="11" font-weight="700" fill="#0F172A">D (v₃)</text>
+  <text x="218" y="246" text-anchor="middle" font-size="12" font-weight="700" fill="#3730A3">T₁ = (A, B, C)</text>
+  <text x="172" y="176" text-anchor="middle" font-size="12" font-weight="700" fill="#0E7490">T₂ = (A, C, D)</text>
+  <circle cx="216.0" cy="205.0" r="6.5" fill="#E11D48" stroke="#FFFFFF" stroke-width="1.8"/>
+  <line x1="224.0" y1="210.0" x2="294" y2="246" stroke="#E11D48" stroke-width="1.5"/>
+  <rect x="294" y="220" width="160" height="60" rx="8" fill="#FFF1F2" stroke="#F43F5E" stroke-width="1.2"/>
+  <text x="374" y="238" text-anchor="middle" font-size="10.2" font-weight="700" fill="#BE123C">Shared Diagonal</text>
+  <text x="374" y="255" text-anchor="middle" class="mono" font-size="10.5" font-weight="700" fill="#9F1239">e(A,C) ≡ −e(C,A)</text>
+  <text x="374" y="270" text-anchor="middle" class="mono" font-size="9" fill="#E11D48">fp-contract=off (FP64)</text>
+  <text x="42" y="330" font-size="10.5" font-weight="700" fill="#334155">Leaf Memory per 16 Triangles (64-byte aligned SoA):</text>
+  <rect x="42" y="340" width="380" height="22" rx="5" fill="#F1F5F9" stroke="#CBD5E1" stroke-width="1"/>
+  <text x="52" y="355" font-size="10" font-weight="600" fill="#64748B">2× TriPack8 (unpaired)</text>
+  <text x="412" y="355" text-anchor="end" class="mono" font-size="10" font-weight="700" fill="#475569">1,408 B</text>
+  <rect x="42" y="370" width="259" height="24" rx="5" fill="url(#gradIndigo)"/>
+  <text x="52" y="386" font-size="10.2" font-weight="700" fill="#FFFFFF">1× QuadPack8 (8 shared-diag quads)</text>
+  <text x="312" y="386" class="mono" font-size="10.5" font-weight="700" fill="#059669">960 B (−32% RAM!)</text>
+  <rect x="488" y="70" width="448" height="354" rx="12" fill="#FFFFFF" stroke="#E2E8F0" stroke-width="1.3" filter="url(#cardShadow)"/>
+  <rect x="504" y="86" width="152" height="22" rx="11.0" fill="url(#gradEmerald)" filter="url(#pillShadow)"/>
+  <text x="580.0" y="100.5" text-anchor="middle" font-size="10.0" font-weight="700" fill="#FFFFFF">TREE · NC-BVH8</text>
+
+  <text x="668" y="101" class="card-title">0-Byte Normal-Cone Culling</text>
+  <text x="506" y="130" font-size="10.5" font-weight="700" fill="#334155">BVH8Node Layout — exact 256 B (4 × 64 B cache lines):</text>
+  <rect x="506" y="138" width="206" height="42" rx="6" fill="#EEF2FF" stroke="#6366F1" stroke-width="1.3"/>
+  <text x="609.0" y="155" text-anchor="middle" font-size="9.8" font-weight="700" fill="#0F172A">8× FP32 AABBs (±4 ULP)</text>
+  <text x="609.0" y="170" text-anchor="middle" class="mono" font-size="9.2" font-weight="700" fill="#6366F1">192 B</text>
+  <rect x="718" y="138" width="92" height="42" rx="6" fill="#ECFEFF" stroke="#0891B2" stroke-width="1.3"/>
+  <text x="764.0" y="155" text-anchor="middle" font-size="9.8" font-weight="700" fill="#0F172A">8× Child IDs</text>
+  <text x="764.0" y="170" text-anchor="middle" class="mono" font-size="9.2" font-weight="700" fill="#0891B2">32 B</text>
+  <rect x="816" y="138" width="102" height="42" rx="6" fill="#ECFDF5" stroke="#10B981" stroke-width="1.3"/>
+  <text x="867.0" y="155" text-anchor="middle" font-size="9.8" font-weight="700" fill="#0F172A">Normal Cones</text>
+  <text x="867.0" y="170" text-anchor="middle" class="mono" font-size="9.2" font-weight="700" fill="#10B981">32 B (0 extra!)</text>
+  <rect x="594" y="216" width="52" height="116" rx="6" fill="#FFF1F2" stroke="#F43F5E" stroke-width="1.4" stroke-dasharray="5,3"/>
+  <path d="M 637.7,221.4 L 631.2,225.1 L 625.2,229.4 L 619.8,234.1 L 615.0,239.3 L 610.9,244.9 L 607.5,250.8 L 604.9,256.9 L 603.2,263.2 L 602.2,269.7 L 602.0,276.2 L 602.7,282.6 L 604.3,289.0 L 606.6,295.2 L 609.7,301.2 L 613.5,306.9 L 618.1,312.2 L 623.3,317.1 L 629.1,321.5 L 635.5,325.4" fill="none" stroke="#E11D48" stroke-width="3.2" stroke-linecap="round"/>
+  <line x1="615.0" y1="239.3" x2="595.1" y2="225.9" stroke="#E11D48" stroke-width="1.6" marker-end="url(#arrRose)"/>
+  <line x1="602.0" y1="274.0" x2="578.0" y2="274.0" stroke="#E11D48" stroke-width="1.6" marker-end="url(#arrRose)"/>
+  <line x1="615.0" y1="308.7" x2="595.1" y2="322.1" stroke="#E11D48" stroke-width="1.6" marker-end="url(#arrRose)"/>
+  <path d="M 602,274 L 560,248 A 50,50 0 0,0 560,300 Z" fill="#F43F5E" fill-opacity="0.16" stroke="#F43F5E" stroke-width="1"/>
+  <rect x="578" y="194" width="84" height="19" rx="9.5" fill="#E11D48" filter="url(#pillShadow)"/>
+  <text x="620.0" y="206.8" text-anchor="middle" font-size="9.5" font-weight="700" fill="#FFFFFF">PRUNED!</text>
+
+  <rect x="814" y="216" width="52" height="116" rx="6" fill="#ECFDF5" stroke="#10B981" stroke-width="1.4"/>
+  <path d="M 820.9,226.4 L 827.4,231.2 L 833.2,236.4 L 838.2,242.0 L 842.4,248.0 L 845.7,254.2 L 848.1,260.7 L 849.5,267.3 L 850.0,274.0 L 849.5,280.7 L 848.1,287.3 L 845.7,293.8 L 842.4,300.0 L 838.2,306.0 L 833.2,311.6 L 827.4,316.8 L 820.9,321.6" fill="none" stroke="#059669" stroke-width="3.2" stroke-linecap="round"/>
+  <line x1="838.2" y1="242.0" x2="859.0" y2="230.0" stroke="#059669" stroke-width="1.6" marker-end="url(#arrEmerald)"/>
+  <line x1="850.0" y1="274.0" x2="874.0" y2="274.0" stroke="#059669" stroke-width="1.6" marker-end="url(#arrEmerald)"/>
+  <line x1="838.2" y1="306.0" x2="859.0" y2="318.0" stroke="#059669" stroke-width="1.6" marker-end="url(#arrEmerald)"/>
+  <rect x="794" y="194" width="92" height="19" rx="9.5" fill="#059669" filter="url(#pillShadow)"/>
+  <text x="840.0" y="206.8" text-anchor="middle" font-size="9.5" font-weight="700" fill="#FFFFFF">TRAVERSED</text>
+
+  <circle cx="516" cy="274" r="5" fill="#4F46E5"/>
+  <line x1="516" y1="274" x2="844" y2="274" stroke="#4F46E5" stroke-width="2.6" marker-end="url(#arrIndigo)"/>
+  <rect x="845" y="269" width="10" height="10" transform="rotate(45 850 274)" fill="#059669" stroke="#FFFFFF" stroke-width="1.3"/>
+  <text x="540" y="256" text-anchor="middle" font-size="10.2" font-weight="700" fill="#4F46E5">Exiting ray u</text>
+  <text x="556" y="316" text-anchor="middle" class="mono" font-size="9.5" font-weight="700" fill="#BE123C">q·u &lt; thresh</text>
+  <text x="896" y="316" text-anchor="middle" class="mono" font-size="9.5" font-weight="700" fill="#047857">n_t·u &gt; 0</text>
+  <rect x="504" y="352" width="416" height="56" rx="9" fill="#ECFDF5" stroke="#10B981" stroke-width="1.2"/>
+  <text x="712" y="373" text-anchor="middle" font-family="'JetBrains Mono', 'DejaVu Sans Mono', ui-monospace, SFMono-Regular, monospace" font-size="10.0" font-weight="700" fill="#065F46">Exiting ray requires n_t·u &gt; 0  ⇒  cull if  q_k·u &lt; −sin(θ_k)</text>
+  <text x="712" y="393" text-anchor="middle" font-size="9.9" font-weight="600" fill="#047857">Skips 20–40% of back-facing subtrees in curved shells at 0 extra bytes</text>
+</svg>

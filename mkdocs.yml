@@ -75,6 +75,12 @@ extra_javascript:
 nav:
   - Home: index.md
   - Installation: installation.md
+  - Theory:
+      - Overview: theory/index.md
+      - "1 · CSDF & Convex Polytopes": theory/csdf_and_convex.md
+      - "2 · Analytic Distillation (ASD)": theory/asd.md
+      - "3 · QuadPack8 & NC-BVH8": theory/bvh8_quadpack.md
+      - "4 · Unstructured TetMesh": theory/aethermesh.md
   - API Reference:
       - Overview: api/index.md
       - Python API: api/python.md
