@@ -397,7 +397,23 @@ static std::string to_lower_ascii(std::string s) {
   return s;
 }
 
-// Per-thread last-hit cache for O(1) continuous-transport point location
+// Expand 10-bit integer into 30-bit Morton code component (interleaved by 2 zero bits)
+static inline uint32_t expand_bits_10(uint32_t v) {
+  v = (v * 0x00010001u) & 0xFF0000FFu;
+  v = (v * 0x00000101u) & 0x0F00F00Fu;
+  v = (v * 0x00000011u) & 0xC30C30C3u;
+  v = (v * 0x00000005u) & 0x49249249u;
+  return v;
+}
+
+static inline uint32_t morton_3d(double nx, double ny, double nz) {
+  uint32_t x = static_cast<uint32_t>(std::clamp(nx * 1023.0, 0.0, 1023.0));
+  uint32_t y = static_cast<uint32_t>(std::clamp(ny * 1023.0, 0.0, 1023.0));
+  uint32_t z = static_cast<uint32_t>(std::clamp(nz * 1023.0, 0.0, 1023.0));
+  return (expand_bits_10(x) << 2) | (expand_bits_10(y) << 1) | expand_bits_10(z);
+}
+
+// Per-thread last-hit cache for O(1) continuous-transport point location (stores Morton index!)
 struct ThreadTetHint {
   uint64_t uid = 0;
   int32_t tet = -1;
@@ -452,20 +468,56 @@ bool TetMesh::build(
       {0, 2, 1},
   };
 
-  tets_.resize(static_cast<size_t>(n_tets));
+  // Compute 3D Morton Z-order permutation of tet centroids for L1/L2 spatial locality!
+  double inv_dx = (dx > 1e-15) ? (1.0 / dx) : 0.0;
+  double inv_dy = (dy > 1e-15) ? (1.0 / dy) : 0.0;
+  double inv_dz = (dz > 1e-15) ? (1.0 / dz) : 0.0;
+
+  struct MortonPair {
+    uint32_t code;
+    int32_t orig_id;
+    bool operator<(const MortonPair& o) const {
+      return (code != o.code) ? (code < o.code) : (orig_id < o.orig_id);
+    }
+  };
+  std::vector<MortonPair> mpairs(static_cast<size_t>(n_tets));
+#ifdef _OPENMP
+#pragma omp parallel for schedule(static)
+#endif
+  for (int32_t i = 0; i < n_tets; ++i) {
+    double cx = 0.0, cy = 0.0, cz = 0.0;
+    for (int k = 0; k < 4; ++k) {
+      const double* p = &vertices_[3 * tets[4 * i + k]];
+      cx += p[0]; cy += p[1]; cz += p[2];
+    }
+    cx = (0.25 * cx - bbox_min_[0]) * inv_dx;
+    cy = (0.25 * cy - bbox_min_[1]) * inv_dy;
+    cz = (0.25 * cz - bbox_min_[2]) * inv_dz;
+    mpairs[i] = {morton_3d(cx, cy, cz), i};
+  }
+  std::sort(mpairs.begin(), mpairs.end());
+
+  planes_.resize(static_cast<size_t>(n_tets));
+  topo_.resize(static_cast<size_t>(n_tets));
+  geom_.resize(static_cast<size_t>(n_tets));
   double total_vol = 0.0;
 
 #ifdef _OPENMP
 #pragma omp parallel for reduction(+ : total_vol) schedule(static)
 #endif
-  for (int32_t i = 0; i < n_tets; ++i) {
-    TetElem& te = tets_[i];
-    int32_t v0 = tets[4 * i + 0];
-    int32_t v1 = tets[4 * i + 1];
-    int32_t v2 = tets[4 * i + 2];
-    int32_t v3 = tets[4 * i + 3];
-    te.v[0] = v0; te.v[1] = v1; te.v[2] = v2; te.v[3] = v3;
-    te.nbr[0] = te.nbr[1] = te.nbr[2] = te.nbr[3] = -1;
+  for (int32_t m_idx = 0; m_idx < n_tets; ++m_idx) {
+    int32_t oid = mpairs[m_idx].orig_id;
+    TetPlanes& tp = planes_[m_idx];
+    TetTopo& tt = topo_[m_idx];
+    TetGeom& tg = geom_[oid];
+
+    int32_t v0 = tets[4 * oid + 0];
+    int32_t v1 = tets[4 * oid + 1];
+    int32_t v2 = tets[4 * oid + 2];
+    int32_t v3 = tets[4 * oid + 3];
+    tg.v[0] = v0; tg.v[1] = v1; tg.v[2] = v2; tg.v[3] = v3;
+    tt.nbr[0] = tt.nbr[1] = tt.nbr[2] = tt.nbr[3] = -1;
+    tt.orig_id = oid;
 
     const double* p[4] = {
         &vertices_[3 * v0], &vertices_[3 * v1],
@@ -479,8 +531,8 @@ bool TetMesh::build(
     double cy = e2[2] * e3[0] - e2[0] * e3[2];
     double cz = e2[0] * e3[1] - e2[1] * e3[0];
     double vol6 = e1[0] * cx + e1[1] * cy + e1[2] * cz;
-    te.volume = std::abs(vol6) * (1.0 / 6.0);
-    total_vol += te.volume;
+    tg.volume = std::abs(vol6) * (1.0 / 6.0);
+    total_vol += tg.volume;
 
     // Tight conservative FP32 AABB
     double lo[3] = {p[0][0], p[0][1], p[0][2]};
@@ -493,8 +545,8 @@ bool TetMesh::build(
     }
     double pad = std::max(1e-7 * diag_scale_, 1e-10);
     for (int a = 0; a < 3; ++a) {
-      te.bmin[a] = std::nextafter(static_cast<float>(lo[a] - pad), -INF_F);
-      te.bmax[a] = std::nextafter(static_cast<float>(hi[a] + pad), INF_F);
+      tg.bmin[a] = std::nextafter(static_cast<float>(lo[a] - pad), -INF_F);
+      tg.bmax[a] = std::nextafter(static_cast<float>(hi[a] + pad), INF_F);
     }
 
     // Compute 4 strictly outward unit face planes (n_f . x <= d_f inside tet)
@@ -514,22 +566,21 @@ bool TetMesh::build(
         double inv = 1.0 / nlen;
         nx *= inv; ny *= inv; nz *= inv;
       }
-      // Guarantee strictly outward normal (opposite vertex lies on negative side)
       double dot_opp = nx * (popp[0] - pa[0]) + ny * (popp[1] - pa[1]) + nz * (popp[2] - pa[2]);
       if (dot_opp > 0.0) {
         nx = -nx; ny = -ny; nz = -nz;
       }
-      te.nx[f] = nx;
-      te.ny[f] = ny;
-      te.nz[f] = nz;
-      te.d[f] = nx * pa[0] + ny * pa[1] + nz * pa[2];
+      tp.nx[f] = nx;
+      tp.ny[f] = ny;
+      tp.nz[f] = nz;
+      tp.d[f] = nx * pa[0] + ny * pa[1] + nz * pa[2];
     }
   }
 
-  // Build O(N log N) face-adjacency neighbor table via sorted canonical face keys
+  // Build O(N log N) face-adjacency neighbor table in Morton index space!
   struct FaceKey {
     int32_t a, b, c;
-    int32_t tet;
+    int32_t m_tet;
     int8_t face;
     bool operator<(const FaceKey& o) const {
       if (a != o.a) return a < o.a;
@@ -541,14 +592,14 @@ bool TetMesh::build(
 #ifdef _OPENMP
 #pragma omp parallel for schedule(static)
 #endif
-  for (int32_t i = 0; i < n_tets; ++i) {
-    const TetElem& te = tets_[i];
+  for (int32_t m_idx = 0; m_idx < n_tets; ++m_idx) {
+    const TetGeom& tg = geom_[topo_[m_idx].orig_id];
     for (int f = 0; f < 4; ++f) {
-      int32_t v[3] = {te.v[FACE_VERTS[f][0]], te.v[FACE_VERTS[f][1]], te.v[FACE_VERTS[f][2]]};
+      int32_t v[3] = {tg.v[FACE_VERTS[f][0]], tg.v[FACE_VERTS[f][1]], tg.v[FACE_VERTS[f][2]]};
       if (v[0] > v[1]) std::swap(v[0], v[1]);
       if (v[1] > v[2]) std::swap(v[1], v[2]);
       if (v[0] > v[1]) std::swap(v[0], v[1]);
-      fkeys[static_cast<size_t>(i) * 4 + f] = {v[0], v[1], v[2], i, static_cast<int8_t>(f)};
+      fkeys[static_cast<size_t>(m_idx) * 4 + f] = {v[0], v[1], v[2], m_idx, static_cast<int8_t>(f)};
     }
   }
   std::sort(fkeys.begin(), fkeys.end());
@@ -559,8 +610,8 @@ bool TetMesh::build(
         fkeys[k].a == fkeys[k + 1].a &&
         fkeys[k].b == fkeys[k + 1].b &&
         fkeys[k].c == fkeys[k + 1].c) {
-      tets_[fkeys[k].tet].nbr[fkeys[k].face] = fkeys[k + 1].tet;
-      tets_[fkeys[k + 1].tet].nbr[fkeys[k + 1].face] = fkeys[k].tet;
+      topo_[fkeys[k].m_tet].nbr[fkeys[k].face] = fkeys[k + 1].m_tet;
+      topo_[fkeys[k + 1].m_tet].nbr[fkeys[k + 1].face] = fkeys[k].m_tet;
       k += 2;
     } else {
       ++n_bnd;
@@ -581,7 +632,9 @@ bool TetMesh::build(
   stats_.build_time_ms = std::chrono::duration<double, std::milli>(t_end - t_start).count();
   stats_.memory_bytes =
       vertices_.size() * sizeof(double) +
-      tets_.size() * sizeof(TetElem) +
+      planes_.size() * sizeof(TetPlanes) +
+      topo_.size() * sizeof(TetTopo) +
+      geom_.size() * sizeof(TetGeom) +
       elem_nodes_.size() * sizeof(TetBVH8Node) +
       elem_leaf_ids_.size() * sizeof(int32_t) +
       bnd_nodes_.size() * sizeof(TetBVH8Node) +
@@ -594,17 +647,18 @@ void TetMesh::build_elem_bvh8() {
   elem_leaf_offsets_.clear();
   elem_leaf_counts_.clear();
   elem_leaf_ids_.clear();
-  if (tets_.empty()) return;
+  if (planes_.empty()) return;
 
-  const int32_t n = static_cast<int32_t>(tets_.size());
+  const int32_t n = static_cast<int32_t>(planes_.size());
   std::vector<PrimInfo> prims(n);
-  for (int32_t i = 0; i < n; ++i) {
-    prims[i].orig_idx = i;
+  for (int32_t m_idx = 0; m_idx < n; ++m_idx) {
+    prims[m_idx].orig_idx = m_idx; // stores Morton index!
+    const TetGeom& tg = geom_[topo_[m_idx].orig_id];
     for (int k = 0; k < 4; ++k) {
-      prims[i].bbox.expand(&vertices_[3 * tets_[i].v[k]]);
+      prims[m_idx].bbox.expand(&vertices_[3 * tg.v[k]]);
     }
     for (int a = 0; a < 3; ++a) {
-      prims[i].centroid[a] = 0.5 * (prims[i].bbox.lo[a] + prims[i].bbox.hi[a]);
+      prims[m_idx].centroid[a] = 0.5 * (prims[m_idx].bbox.lo[a] + prims[m_idx].bbox.hi[a]);
     }
   }
 
@@ -636,22 +690,24 @@ void TetMesh::build_boundary_bvh8() {
   struct BndFace {
     double v[3][3];
     double nx, ny, nz;
-    int32_t tet_idx;
+    int32_t m_tet_idx;
     int32_t face_idx;
   };
   std::vector<BndFace> bfaces;
   bfaces.reserve(static_cast<size_t>(stats_.num_boundary_faces + 64));
 
-  for (int32_t i = 0; i < static_cast<int32_t>(tets_.size()); ++i) {
-    const TetElem& te = tets_[i];
+  for (int32_t m_idx = 0; m_idx < static_cast<int32_t>(planes_.size()); ++m_idx) {
+    const TetPlanes& tp = planes_[m_idx];
+    const TetTopo& tt = topo_[m_idx];
+    const TetGeom& tg = geom_[tt.orig_id];
     for (int f = 0; f < 4; ++f) {
-      if (te.nbr[f] >= 0) continue;
+      if (tt.nbr[f] >= 0) continue;
       BndFace bf;
-      bf.tet_idx = i;
+      bf.m_tet_idx = m_idx;
       bf.face_idx = f;
-      bf.nx = te.nx[f]; bf.ny = te.ny[f]; bf.nz = te.nz[f];
+      bf.nx = tp.nx[f]; bf.ny = tp.ny[f]; bf.nz = tp.nz[f];
       for (int k = 0; k < 3; ++k) {
-        const double* p = &vertices_[3 * te.v[FACE_VERTS[f][k]]];
+        const double* p = &vertices_[3 * tg.v[FACE_VERTS[f][k]]];
         bf.v[k][0] = p[0]; bf.v[k][1] = p[1]; bf.v[k][2] = p[2];
       }
       bfaces.push_back(bf);
@@ -685,7 +741,7 @@ void TetMesh::build_boundary_bvh8() {
           for (int a = 0; a < 3; ++a)
             pk.v[k][a][lane] = bf.v[k][a];
         pk.nx[lane] = bf.nx; pk.ny[lane] = bf.ny; pk.nz[lane] = bf.nz;
-        pk.tet_idx[lane] = bf.tet_idx;
+        pk.tet_idx[lane] = bf.m_tet_idx;
         pk.face_idx[lane] = bf.face_idx;
       } else {
         pk.tet_idx[lane] = -1; pk.face_idx[lane] = -1;
@@ -697,31 +753,31 @@ void TetMesh::build_boundary_bvh8() {
 }
 
 //==============================================================================
-// Point Location & Adjacency-Walking Track Segments
+// Point Location & Pure-AVX2 Morton-Ordered Adjacency-Walking Track Segments
 //==============================================================================
 
-bool TetMesh::point_in_tet(int32_t tet_idx, const double xyz[3], double tol) const {
-  const TetElem& te = tets_[tet_idx];
+bool TetMesh::point_in_tet_morton(int32_t m_idx, const double xyz[3], double tol) const {
+  const TetPlanes& tp = planes_[m_idx];
 #if defined(__AVX2__)
   __m256d px = _mm256_set1_pd(xyz[0]);
   __m256d py = _mm256_set1_pd(xyz[1]);
   __m256d pz = _mm256_set1_pd(xyz[2]);
-  __m256d dot = _mm256_fmadd_pd(_mm256_load_pd(te.nx), px,
-                _mm256_fmadd_pd(_mm256_load_pd(te.ny), py,
-                                _mm256_mul_pd(_mm256_load_pd(te.nz), pz)));
-  __m256d rhs = _mm256_add_pd(_mm256_load_pd(te.d), _mm256_set1_pd(tol));
+  __m256d dot = _mm256_fmadd_pd(_mm256_load_pd(tp.nx), px,
+                _mm256_fmadd_pd(_mm256_load_pd(tp.ny), py,
+                                _mm256_mul_pd(_mm256_load_pd(tp.nz), pz)));
+  __m256d rhs = _mm256_add_pd(_mm256_load_pd(tp.d), _mm256_set1_pd(tol));
   __m256d cmp = _mm256_cmp_pd(dot, rhs, _CMP_LE_OQ);
   return _mm256_movemask_pd(cmp) == 0xF;
 #else
   for (int f = 0; f < 4; ++f) {
-    double s = te.nx[f] * xyz[0] + te.ny[f] * xyz[1] + te.nz[f] * xyz[2] - te.d[f];
+    double s = tp.nx[f] * xyz[0] + tp.ny[f] * xyz[1] + tp.nz[f] * xyz[2] - tp.d[f];
     if (s > tol) return false;
   }
   return true;
 #endif
 }
 
-int32_t TetMesh::find_element_bvh(const double xyz[3], const double* dir) const {
+int32_t TetMesh::find_element_bvh_morton(const double xyz[3], const double* dir) const {
   if (elem_nodes_.empty()) return -1;
   const double tol = std::max(1e-10 * diag_scale_, 1e-12);
   const float px = static_cast<float>(xyz[0]);
@@ -748,26 +804,26 @@ int32_t TetMesh::find_element_bvh(const double xyz[3], const double* dir) const 
         int32_t off = elem_leaf_offsets_[leaf];
         int32_t cnt = elem_leaf_counts_[leaf];
         for (int32_t i = 0; i < cnt; ++i) {
-          int32_t tid = elem_leaf_ids_[off + i];
-          const TetElem& te = tets_[tid];
-          if (px < te.bmin[0] || px > te.bmax[0] ||
-              py < te.bmin[1] || py > te.bmax[1] ||
-              pz < te.bmin[2] || pz > te.bmax[2]) {
+          int32_t mid = elem_leaf_ids_[off + i];
+          const TetGeom& tg = geom_[topo_[mid].orig_id];
+          if (px < tg.bmin[0] || px > tg.bmax[0] ||
+              py < tg.bmin[1] || py > tg.bmax[1] ||
+              pz < tg.bmin[2] || pz > tg.bmax[2]) {
             continue;
           }
-          if (!point_in_tet(tid, xyz, tol)) continue;
-          if (!dir) return tid;
-          // If point lies on a face, prefer the tet into which `dir` enters
+          if (!point_in_tet_morton(mid, xyz, tol)) continue;
+          if (!dir) return mid;
+          const TetPlanes& tp = planes_[mid];
           bool entering_ok = true;
           for (int f = 0; f < 4; ++f) {
-            double s = te.nx[f] * xyz[0] + te.ny[f] * xyz[1] + te.nz[f] * xyz[2] - te.d[f];
+            double s = tp.nx[f] * xyz[0] + tp.ny[f] * xyz[1] + tp.nz[f] * xyz[2] - tp.d[f];
             if (std::abs(s) <= tol) {
-              double nd = te.nx[f] * dir[0] + te.ny[f] * dir[1] + te.nz[f] * dir[2];
+              double nd = tp.nx[f] * dir[0] + tp.ny[f] * dir[1] + tp.nz[f] * dir[2];
               if (nd > 0.0) { entering_ok = false; break; }
             }
           }
-          if (entering_ok) return tid;
-          fallback_tet = tid;
+          if (entering_ok) return mid;
+          fallback_tet = mid;
         }
       } else if (next_node < 0) {
         next_node = ch;
@@ -783,8 +839,8 @@ int32_t TetMesh::find_element_bvh(const double xyz[3], const double* dir) const 
   return fallback_tet;
 }
 
-int32_t TetMesh::find_element(const double xyz[3], const double* dir) const {
-  if (tets_.empty()) return -1;
+int32_t TetMesh::find_element_morton(const double xyz[3], const double* dir) const {
+  if (planes_.empty()) return -1;
   const double pad = std::max(1e-7 * diag_scale_, 1e-10);
   if (xyz[0] < bbox_min_[0] - pad || xyz[0] > bbox_max_[0] + pad ||
       xyz[1] < bbox_min_[1] - pad || xyz[1] > bbox_max_[1] + pad ||
@@ -793,27 +849,32 @@ int32_t TetMesh::find_element(const double xyz[3], const double* dir) const {
   }
 
   const double tol = std::max(1e-10 * diag_scale_, 1e-12);
-  // Fast thread-local cache check (~2 ns hit on continuous tracks!)
   if (tl_hint.uid == mesh_uid_ && tl_hint.tet >= 0 &&
-      tl_hint.tet < static_cast<int32_t>(tets_.size())) {
+      tl_hint.tet < static_cast<int32_t>(planes_.size())) {
     int32_t h = tl_hint.tet;
-    if (!dir && point_in_tet(h, xyz, tol)) return h;
-    if (dir && point_in_tet(h, xyz, -tol)) return h;
+    if (!dir && point_in_tet_morton(h, xyz, tol)) return h;
+    if (dir && point_in_tet_morton(h, xyz, -tol)) return h;
+    const TetTopo& tt = topo_[h];
     for (int f = 0; f < 4; ++f) {
-      int32_t nb = tets_[h].nbr[f];
-      if (nb >= 0 && point_in_tet(nb, xyz, dir ? -tol : tol)) {
+      int32_t nb = tt.nbr[f];
+      if (nb >= 0 && point_in_tet_morton(nb, xyz, dir ? -tol : tol)) {
         tl_hint.tet = nb;
         return nb;
       }
     }
   }
 
-  int32_t found = find_element_bvh(xyz, dir);
+  int32_t found = find_element_bvh_morton(xyz, dir);
   if (found >= 0) {
     tl_hint.uid = mesh_uid_;
     tl_hint.tet = found;
   }
   return found;
+}
+
+int32_t TetMesh::find_element(const double xyz[3], const double* dir) const {
+  int32_t m_idx = find_element_morton(xyz, dir);
+  return (m_idx >= 0) ? topo_[m_idx].orig_id : -1;
 }
 
 void TetMesh::find_element_batch(
@@ -920,20 +981,20 @@ bool TetMesh::find_boundary_entry(
   return false;
 }
 
-void TetMesh::track_segments(
+int32_t TetMesh::track_segments_direct(
     const double r0[3],
     const double r1[3],
-    std::vector<int32_t>& out_tets,
-    std::vector<double>& out_lengths) const {
-  out_tets.clear();
-  out_lengths.clear();
-  if (tets_.empty()) return;
+    bool normalize,
+    int32_t* out_tets,
+    double* out_lengths,
+    int32_t max_out) const {
+  if (planes_.empty()) return 0;
 
   double dx = r1[0] - r0[0];
   double dy = r1[1] - r0[1];
   double dz = r1[2] - r0[2];
   double L = std::sqrt(dx * dx + dy * dy + dz * dz);
-  if (L <= 0.0) return;
+  if (L <= 0.0) return 0;
 
   double inv_L = 1.0 / L;
   double dir[3] = {dx * inv_L, dy * inv_L, dz * inv_L};
@@ -944,7 +1005,7 @@ void TetMesh::track_segments(
   for (int a = 0; a < 3; ++a) {
     double lo = bbox_min_[a] - pad, hi = bbox_max_[a] + pad;
     if (std::abs(dir[a]) < 1e-30) {
-      if (r0[a] < lo || r0[a] > hi) return;
+      if (r0[a] < lo || r0[a] > hi) return 0;
     } else {
       double inv = 1.0 / dir[a];
       double t0 = (lo - r0[a]) * inv;
@@ -952,19 +1013,44 @@ void TetMesh::track_segments(
       if (t0 > t1) std::swap(t0, t1);
       if (t0 > t_box_min) t_box_min = t0;
       if (t1 < t_box_max) t_box_max = t1;
-      if (t_box_min > t_box_max) return;
+      if (t_box_min > t_box_max) return 0;
     }
   }
 
   const double eps_len = std::max(1e-12 * L, 1e-13 * diag_scale_);
   const double nudge = std::max(1e-9 * diag_scale_, 1e-11);
+  const double out_scale = normalize ? inv_L : 1.0;
+
+  int32_t out_n = 0;
+  int32_t last_oid = -1;
+  auto emit = [&](int32_t m_tet, double seg) {
+    int32_t oid = topo_[m_tet].orig_id;
+    double val = seg * out_scale;
+    if (out_n > 0 && last_oid == oid) {
+      if (out_lengths && out_n <= max_out) out_lengths[out_n - 1] += val;
+    } else {
+      if (out_tets && out_lengths && out_n < max_out) {
+        out_tets[out_n] = oid;
+        out_lengths[out_n] = val;
+      }
+      last_oid = oid;
+      ++out_n;
+    }
+  };
+
+#if defined(__AVX2__)
+  const __m256d vox = _mm256_set1_pd(r0[0]), voy = _mm256_set1_pd(r0[1]), voz = _mm256_set1_pd(r0[2]);
+  const __m256d vux = _mm256_set1_pd(dir[0]), vuy = _mm256_set1_pd(dir[1]), vuz = _mm256_set1_pd(dir[2]);
+  const __m256d veps = _mm256_set1_pd(1e-15);
+  const __m256d vinf = _mm256_set1_pd(INF_D);
+#endif
 
   double t = 0.0;
-  int32_t tet = find_element(r0, dir);
+  int32_t tet = find_element_morton(r0, dir);
   int32_t prev_tet = -1;
   int32_t last_exited_bnd_tet = -1;
   int zero_steps = 0;
-  const int max_steps = static_cast<int>(tets_.size()) * 2 + 64;
+  const int max_steps = static_cast<int>(planes_.size()) * 2 + 64;
 
   for (int step = 0; step < max_steps && t < L - eps_len; ++step) {
     if (tet < 0) {
@@ -982,63 +1068,63 @@ void TetMesh::track_segments(
       zero_steps = 0;
     }
 
-    const TetElem& te = tets_[tet];
+    const TetPlanes& tp = planes_[tet];
+    double t_exit = INF_D;
+    int exit_f = -1;
 
-    // 4-lane SIMD convex half-space exit solver (~3 ns!)
-    alignas(32) double denom[4];
-    alignas(32) double numer[4];
+    // Pure-AVX2 branchless 4-plane convex exit solver (zero stack spills, 1 vdivpd!)
 #if defined(__AVX2__)
-    __m256d ox = _mm256_set1_pd(r0[0]), oy = _mm256_set1_pd(r0[1]), oz = _mm256_set1_pd(r0[2]);
-    __m256d ux = _mm256_set1_pd(dir[0]), uy = _mm256_set1_pd(dir[1]), uz = _mm256_set1_pd(dir[2]);
-    __m256d nx = _mm256_load_pd(te.nx);
-    __m256d ny = _mm256_load_pd(te.ny);
-    __m256d nz = _mm256_load_pd(te.nz);
-    __m256d dv = _mm256_load_pd(te.d);
-    __m256d den = _mm256_fmadd_pd(nx, ux, _mm256_fmadd_pd(ny, uy, _mm256_mul_pd(nz, uz)));
-    __m256d dot0 = _mm256_fmadd_pd(nx, ox, _mm256_fmadd_pd(ny, oy, _mm256_mul_pd(nz, oz)));
+    __m256d nx = _mm256_load_pd(tp.nx);
+    __m256d ny = _mm256_load_pd(tp.ny);
+    __m256d nz = _mm256_load_pd(tp.nz);
+    __m256d dv = _mm256_load_pd(tp.d);
+    __m256d den = _mm256_fmadd_pd(nx, vux, _mm256_fmadd_pd(ny, vuy, _mm256_mul_pd(nz, vuz)));
+    __m256d dot0 = _mm256_fmadd_pd(nx, vox, _mm256_fmadd_pd(ny, voy, _mm256_mul_pd(nz, voz)));
     __m256d num = _mm256_sub_pd(dv, dot0);
-    _mm256_store_pd(denom, den);
-    _mm256_store_pd(numer, num);
+    __m256d pos = _mm256_cmp_pd(den, veps, _CMP_GT_OQ);
+    __m256d tf = _mm256_blendv_pd(vinf, _mm256_div_pd(num, den), pos);
+    __m256d sw1 = _mm256_permute_pd(tf, 0x5);
+    __m256d m1 = _mm256_min_pd(tf, sw1);
+    __m256d sw2 = _mm256_permute2f128_pd(m1, m1, 1);
+    __m256d m2 = _mm256_min_pd(m1, sw2);
+    t_exit = _mm256_cvtsd_f64(m2);
+    if (t_exit < INF_D) {
+      int eq_mask = _mm256_movemask_pd(_mm256_cmp_pd(tf, m2, _CMP_EQ_OQ));
+      exit_f = eq_mask ? __builtin_ctz(eq_mask) : -1;
+    }
 #else
     for (int f = 0; f < 4; ++f) {
-      denom[f] = te.nx[f] * dir[0] + te.ny[f] * dir[1] + te.nz[f] * dir[2];
-      numer[f] = te.d[f] - (te.nx[f] * r0[0] + te.ny[f] * r0[1] + te.nz[f] * r0[2]);
+      double den = tp.nx[f] * dir[0] + tp.ny[f] * dir[1] + tp.nz[f] * dir[2];
+      if (den > 1e-15) {
+        double tf = (tp.d[f] - (tp.nx[f] * r0[0] + tp.ny[f] * r0[1] + tp.nz[f] * r0[2])) / den;
+        if (tf < t_exit) { t_exit = tf; exit_f = f; }
+      }
     }
 #endif
 
-    double t_exit = INF_D;
-    int exit_f = -1;
-    for (int f = 0; f < 4; ++f) {
-      if (denom[f] > 1e-15) {
-        double tf = numer[f] / denom[f];
-        if (tf < t_exit) {
-          t_exit = tf;
-          exit_f = f;
-        }
-      }
-    }
-
     if (exit_f < 0) {
-      // Degenerate tet fallback
       double t_nudge = t + nudge;
       if (t_nudge >= L) break;
       double pt[3] = {r0[0] + t_nudge * dir[0], r0[1] + t_nudge * dir[1], r0[2] + t_nudge * dir[2]};
       t = t_nudge;
-      tet = find_element_bvh(pt, dir);
+      tet = find_element_bvh_morton(pt, dir);
       continue;
     }
+
+    int32_t nxt = topo_[tet].nbr[exit_f];
+#if defined(__SSE__)
+    if (nxt >= 0) {
+      _mm_prefetch(reinterpret_cast<const char*>(&planes_[nxt]), _MM_HINT_T0);
+      _mm_prefetch(reinterpret_cast<const char*>(&planes_[nxt]) + 64, _MM_HINT_T0);
+    }
+#endif
 
     if (t_exit < t) t_exit = t;
     double t_next = (t_exit < L) ? t_exit : L;
     double seg = t_next - t;
 
     if (seg > eps_len) {
-      if (!out_tets.empty() && out_tets.back() == tet) {
-        out_lengths.back() += seg;
-      } else {
-        out_tets.push_back(tet);
-        out_lengths.push_back(seg);
-      }
+      emit(tet, seg);
       zero_steps = 0;
     } else {
       ++zero_steps;
@@ -1051,21 +1137,12 @@ void TetMesh::track_segments(
       break;
     }
 
-    int32_t nxt = te.nbr[exit_f];
     if (zero_steps >= 6 || (seg <= eps_len && nxt == prev_tet)) {
-      // Edge/vertex graze tie-breaker: step slightly past edge & re-locate
       double t_nudge = t + nudge;
       if (t_nudge >= L - eps_len) break;
       double pt[3] = {r0[0] + t_nudge * dir[0], r0[1] + t_nudge * dir[1], r0[2] + t_nudge * dir[2]};
-      int32_t reloc = find_element_bvh(pt, dir);
-      if (reloc >= 0) {
-        if (reloc == tet && !out_tets.empty() && out_tets.back() == tet) {
-          out_lengths.back() += nudge;
-        } else if (reloc >= 0) {
-          out_tets.push_back(reloc);
-          out_lengths.push_back(nudge);
-        }
-      }
+      int32_t reloc = find_element_bvh_morton(pt, dir);
+      if (reloc >= 0) emit(reloc, nudge);
       t = t_nudge;
       prev_tet = tet;
       tet = reloc;
@@ -1073,23 +1150,42 @@ void TetMesh::track_segments(
       continue;
     }
 
-    if (nxt < 0) {
-      last_exited_bnd_tet = tet;
-    }
+    if (nxt < 0) last_exited_bnd_tet = tet;
     prev_tet = tet;
     tet = nxt;
+  }
+  return out_n;
+}
+
+void TetMesh::track_segments(
+    const double r0[3],
+    const double r1[3],
+    std::vector<int32_t>& out_tets,
+    std::vector<double>& out_lengths) const {
+  constexpr int32_t CAP = 256;
+  int32_t st[CAP];
+  double sl[CAP];
+  int32_t n = track_segments_direct(r0, r1, false, st, sl, CAP);
+  out_tets.resize(static_cast<size_t>(n));
+  out_lengths.resize(static_cast<size_t>(n));
+  if (n <= 0) return;
+  if (n <= CAP) {
+    std::memcpy(out_tets.data(), st, static_cast<size_t>(n) * sizeof(int32_t));
+    std::memcpy(out_lengths.data(), sl, static_cast<size_t>(n) * sizeof(double));
+  } else {
+    track_segments_direct(r0, r1, false, out_tets.data(), out_lengths.data(), n);
   }
 }
 
 //==============================================================================
-// Geometry Accessors
+// Geometry Accessors (O(1) Direct Lookup by Original User Element ID)
 //==============================================================================
 
 void TetMesh::centroid(int32_t tet_idx, double out[3]) const {
-  const TetElem& te = tets_[tet_idx];
+  const TetGeom& tg = geom_[tet_idx];
   out[0] = out[1] = out[2] = 0.0;
   for (int k = 0; k < 4; ++k) {
-    const double* p = &vertices_[3 * te.v[k]];
+    const double* p = &vertices_[3 * tg.v[k]];
     out[0] += p[0]; out[1] += p[1]; out[2] += p[2];
   }
   out[0] *= 0.25; out[1] *= 0.25; out[2] *= 0.25;
@@ -1102,8 +1198,8 @@ void TetMesh::vertex(int32_t vert_idx, double out[3]) const {
 }
 
 void TetMesh::connectivity(int32_t tet_idx, int32_t out[4]) const {
-  const TetElem& te = tets_[tet_idx];
-  out[0] = te.v[0]; out[1] = te.v[1]; out[2] = te.v[2]; out[3] = te.v[3];
+  const TetGeom& tg = geom_[tet_idx];
+  out[0] = tg.v[0]; out[1] = tg.v[1]; out[2] = tg.v[2]; out[3] = tg.v[3];
 }
 
 void TetMesh::bbox(double min_out[3], double max_out[3]) const {
@@ -1129,10 +1225,10 @@ bool TetMesh::save_amsh(const std::string& filename) const {
   out.write(reinterpret_cast<const char*>(vertices_.data()), vertices_.size() * sizeof(double));
   std::vector<int32_t> conn(static_cast<size_t>(nt) * 4);
   for (uint32_t i = 0; i < nt; ++i) {
-    conn[4 * i + 0] = tets_[i].v[0];
-    conn[4 * i + 1] = tets_[i].v[1];
-    conn[4 * i + 2] = tets_[i].v[2];
-    conn[4 * i + 3] = tets_[i].v[3];
+    conn[4 * i + 0] = geom_[i].v[0];
+    conn[4 * i + 1] = geom_[i].v[1];
+    conn[4 * i + 2] = geom_[i].v[2];
+    conn[4 * i + 3] = geom_[i].v[3];
   }
   out.write(reinterpret_cast<const char*>(conn.data()), conn.size() * sizeof(int32_t));
   return out.good();
@@ -1156,8 +1252,8 @@ bool TetMesh::write_vtk(
   }
   out << "CELLS " << nt << ' ' << (static_cast<int64_t>(nt) * 5) << '\n';
   for (int32_t i = 0; i < nt; ++i) {
-    const TetElem& te = tets_[i];
-    out << "4 " << te.v[0] << ' ' << te.v[1] << ' ' << te.v[2] << ' ' << te.v[3] << '\n';
+    const TetGeom& tg = geom_[i];
+    out << "4 " << tg.v[0] << ' ' << tg.v[1] << ' ' << tg.v[2] << ' ' << tg.v[3] << '\n';
   }
   out << "CELL_TYPES " << nt << '\n';
   for (int32_t i = 0; i < nt; ++i) out << "10\n";

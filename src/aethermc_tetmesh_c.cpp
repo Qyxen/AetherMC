@@ -90,18 +90,18 @@ int32_t aethermc_tetmesh_track_segments(
     double* out_lengths,
     int32_t max_out) {
   if (!mesh || !r0 || !r1) return 0;
-  thread_local std::vector<int32_t> tl_tets;
-  thread_local std::vector<double> tl_lens;
-  mesh->impl.track_segments(r0, r1, tl_tets, tl_lens);
-  int32_t n = static_cast<int32_t>(tl_tets.size());
-  if (out_tets && out_lengths && max_out > 0) {
-    int32_t copy_n = std::min(n, max_out);
-    for (int32_t i = 0; i < copy_n; ++i) {
-      out_tets[i] = tl_tets[i];
-      out_lengths[i] = tl_lens[i];
-    }
-  }
-  return n;
+  return mesh->impl.track_segments_direct(r0, r1, false, out_tets, out_lengths, max_out);
+}
+
+int32_t aethermc_tetmesh_track_segments_norm(
+    const AetherMCTetMesh* mesh,
+    const double r0[3],
+    const double r1[3],
+    int32_t* out_tets,
+    double* out_fracs,
+    int32_t max_out) {
+  if (!mesh || !r0 || !r1) return 0;
+  return mesh->impl.track_segments_direct(r0, r1, true, out_tets, out_fracs, max_out);
 }
 
 int32_t aethermc_tetmesh_num_vertices(const AetherMCTetMesh* mesh) {

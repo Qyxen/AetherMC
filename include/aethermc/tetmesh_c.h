@@ -67,6 +67,15 @@ int32_t aethermc_tetmesh_track_segments(
     double* out_lengths,
     int32_t max_out);
 
+// Zero-copy normalized track fractions (seg_len / |r1 - r0|) directly into caller buffers.
+int32_t aethermc_tetmesh_track_segments_norm(
+    const AetherMCTetMesh* mesh,
+    const double r0[3],
+    const double r1[3],
+    int32_t* out_tets,
+    double* out_fracs,
+    int32_t max_out);
+
 int32_t aethermc_tetmesh_num_vertices(const AetherMCTetMesh* mesh);
 int32_t aethermc_tetmesh_num_tets(const AetherMCTetMesh* mesh);
 int32_t aethermc_tetmesh_num_boundary_faces(const AetherMCTetMesh* mesh);

@@ -22,14 +22,23 @@ struct TetCrossing {
   double length;
 };
 
-// Cache-aligned 128-byte (2 cache lines) convex 4-plane tetrahedron descriptor
-struct alignas(64) TetElem {
+// Hot cache-aligned 128-byte (exact 2 cache lines) 4-plane tetrahedron descriptor
+struct alignas(64) TetPlanes {
   double nx[4];
   double ny[4];
   double nz[4];
   double d[4];
-  int32_t v[4];
+};
+
+// Compact 20-byte hot topology record (Morton-ordered neighbors + original user element ID)
+struct TetTopo {
   int32_t nbr[4];
+  int32_t orig_id;
+};
+
+// Cold geometry descriptor (indexed by original user element ID; never touched during stepping!)
+struct TetGeom {
+  int32_t v[4];
   double volume;
   float bmin[3];
   float bmax[3];
@@ -93,11 +102,21 @@ public:
       std::vector<int32_t>& out_tets,
       std::vector<double>& out_lengths) const;
 
+  // Zero-copy direct-write track crossings (returns total crossing count; if > max_out,
+  // caller can retry with a larger buffer). When normalize=true, writes seg_len / |r1 - r0|.
+  int32_t track_segments_direct(
+      const double r0[3],
+      const double r1[3],
+      bool normalize,
+      int32_t* out_tets,
+      double* out_lengths,
+      int32_t max_out) const;
+
   // Geometry queries
   int32_t num_vertices() const { return static_cast<int32_t>(vertices_.size() / 3); }
-  int32_t num_tets() const { return static_cast<int32_t>(tets_.size()); }
+  int32_t num_tets() const { return static_cast<int32_t>(geom_.size()); }
   int32_t num_boundary_faces() const { return stats_.num_boundary_faces; }
-  double volume(int32_t tet_idx) const { return tets_[tet_idx].volume; }
+  double volume(int32_t tet_idx) const { return geom_[tet_idx].volume; }
   void centroid(int32_t tet_idx, double out[3]) const;
   void vertex(int32_t vert_idx, double out[3]) const;
   void connectivity(int32_t tet_idx, int32_t out[4]) const;
@@ -106,22 +125,27 @@ public:
   const TetMeshStats& stats() const { return stats_; }
 
 private:
-  bool point_in_tet(int32_t tet_idx, const double xyz[3], double tol) const;
-  int32_t find_element_bvh(const double xyz[3], const double* dir) const;
+  bool point_in_tet_morton(int32_t m_idx, const double xyz[3], double tol) const;
+  int32_t find_element_bvh_morton(const double xyz[3], const double* dir) const;
+  int32_t find_element_morton(const double xyz[3], const double* dir) const;
   bool find_boundary_entry(
       const double org[3],
       const double dir[3],
       double t_min,
       double t_max,
-      int32_t exclude_tet,
+      int32_t exclude_morton_tet,
       double& out_t,
-      int32_t& out_tet) const;
+      int32_t& out_morton_tet) const;
 
   void build_elem_bvh8();
   void build_boundary_bvh8();
 
   std::vector<double> vertices_; // 3 * n_verts (already scaled by length_multiplier)
-  std::vector<TetElem> tets_;
+  // Hot Morton Z-order stepping arrays (indexed by internal Morton index m_idx)
+  std::vector<TetPlanes> planes_;
+  std::vector<TetTopo> topo_;
+  // Cold geometry array (indexed by original user tet_idx)
+  std::vector<TetGeom> geom_;
 
   // Element AABB BVH8 (leaves store slices into elem_leaf_ids_)
   std::vector<TetBVH8Node> elem_nodes_;

@@ -5,6 +5,7 @@
 #include <array>
 #include <cmath>
 #include <cstdint>
+#include <cstring>
 #include <string>
 #include <vector>
 
@@ -102,43 +103,30 @@ Position AetherMesh::sample_element(int32_t bin, uint64_t* seed) const
 void AetherMesh::bins_crossed(Position r0, Position r1, const Direction& /*u*/,
   vector<int>& bins, vector<double>& lengths) const
 {
-  bins.clear();
-  lengths.clear();
-
-  double track_len = (r1 - r0).norm();
-  if (track_len <= 0.0)
-    return;
-
   const double p0[3] = {r0.x, r0.y, r0.z};
   const double p1[3] = {r1.x, r1.y, r1.z};
 
   constexpr int32_t STACK_CAP = 256;
   int32_t stack_tids[STACK_CAP];
-  double stack_lens[STACK_CAP];
+  double stack_fracs[STACK_CAP];
 
-  int32_t n = aethermc_tetmesh_track_segments(
-    mesh_, p0, p1, stack_tids, stack_lens, STACK_CAP);
-  if (n <= 0)
+  int32_t n = aethermc_tetmesh_track_segments_norm(
+    mesh_, p0, p1, stack_tids, stack_fracs, STACK_CAP);
+  if (n <= 0) {
+    bins.clear();
+    lengths.clear();
     return;
+  }
 
-  const double inv_len = 1.0 / track_len;
   bins.resize(static_cast<size_t>(n));
   lengths.resize(static_cast<size_t>(n));
 
   if (n <= STACK_CAP) {
-    for (int32_t i = 0; i < n; ++i) {
-      bins[i] = stack_tids[i];
-      lengths[i] = stack_lens[i] * inv_len;
-    }
+    std::memcpy(bins.data(), stack_tids, static_cast<size_t>(n) * sizeof(int32_t));
+    std::memcpy(lengths.data(), stack_fracs, static_cast<size_t>(n) * sizeof(double));
   } else {
-    std::vector<int32_t> heap_tids(static_cast<size_t>(n));
-    std::vector<double> heap_lens(static_cast<size_t>(n));
-    aethermc_tetmesh_track_segments(
-      mesh_, p0, p1, heap_tids.data(), heap_lens.data(), n);
-    for (int32_t i = 0; i < n; ++i) {
-      bins[i] = heap_tids[i];
-      lengths[i] = heap_lens[i] * inv_len;
-    }
+    aethermc_tetmesh_track_segments_norm(
+      mesh_, p0, p1, bins.data(), lengths.data(), n);
   }
 }
 
