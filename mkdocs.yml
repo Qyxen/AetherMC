@@ -75,6 +75,11 @@ extra_javascript:
 nav:
   - Home: index.md
   - Installation: installation.md
+  - API Reference:
+      - Overview: api/index.md
+      - Python API: api/python.md
+      - OpenMC Integration: api/openmc.md
+      - C++ & C ABI: api/cpp.md
   - Examples:
       - Overview: examples/index.md
       - "01 · Python Ray Tracing": examples/01_python_raytracing.ipynb
