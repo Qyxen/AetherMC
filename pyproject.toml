@@ -9,7 +9,11 @@ description = "Ultra-fast watertight wide-BVH and conservative signed-distance C
 readme = "README.md"
 requires-python = ">=3.9"
 license = "MIT"
-authors = [{ name = "AetherMC Contributors" }]
+license-files = ["LICENSE"]
+authors = [
+    { name = "Hridoy Kabiraj" },
+    { name = "AetherMC Contributors" },
+]
 keywords = ["monte-carlo", "neutronics", "openmc", "cad", "ray-tracing", "bvh", "sdf", "fusion", "nuclear"]
 dependencies = [
     "numpy>=1.22",

@@ -18,31 +18,6 @@ It natively loads **`.h5m`** (pure HDF5), **binary/ASCII `.stl`** assemblies, an
 - **Physics–Geometry Co-Design:** Anisotropic $64^3$ Conservative Signed-Distance Field (CSDF) + inscribed primitives short-circuit interior collisions in ~3 ns with exact surface tracking.
 - **Zero MOAB / DAGMC / Embree:** Pure C++17 + OpenMP core with C ABI, Python package, and clean out-of-source OpenMC integration.
 
----
-
-## Quick Start
-
-```bash
-git clone --recursive https://github.com/Qyxen/AetherMC.git
-cd AetherMC
-
-# Standalone Python package (.h5m, .stl, .amc ray tracing)
-pip install -e .
-
-# Build zero-MOAB OpenMC with openmc.AetherMCUniverse enabled
-./scripts/build_openmc.sh --install-python --jobs $(nproc)
-```
-
-```python
-import openmc
-
-geometry = openmc.Geometry(openmc.AetherMCUniverse("tokamak_blanket.h5m"))
-```
-
-For multi-part `.stl` assemblies, hybrid CSG + CAD models, C API embedding, and full benchmarks, see the **[online documentation](https://qyxen.github.io/AetherMC/)**.
-
----
-
 ## License
 
-MIT License.
+[MIT License](LICENSE) — Copyright © 2026 Hridoy Kabiraj & AetherMC Contributors.
