@@ -44,4 +44,12 @@ Explore **full end-to-end Jupyter Notebook examples** covering AetherMC's Python
 
     [:octicons-arrow-right-24: Open Notebook](05_hybrid_csg_and_c_api.ipynb)
 
+-   :material-cube-outline:{ .lg .middle } **06 · Unstructured Tet Mesh Tally**
+
+    ---
+
+    Score track-length neutron flux & fission over an unstructured tetrahedral volume mesh (`AetherMesh`) with native `.vtk` export and zero MOAB.
+
+    [:octicons-arrow-right-24: Open Notebook](06_unstructured_mesh_tally.ipynb)
+
 </div>

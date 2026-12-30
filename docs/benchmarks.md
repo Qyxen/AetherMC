@@ -78,7 +78,26 @@ To verify the end-to-end CAD workflow without `.h5m` or MOAB anywhere in the pip
 
 ---
 
-## 4. Reproducing the Benchmarks
+## 4. Unstructured Tetrahedral Volume Mesh Tallies (`AetherMesh` vs. MOAB)
+
+AetherMC includes **`AetherMesh`** (`openmc.UnstructuredMesh(..., library="aethermc")`), a zero-MOAB, zero-libMesh tetrahedral tally engine powered by cache-aligned 4-plane AVX2 convex stepping, $O(1)$ face-neighbor adjacency walking, a thread-local start hint cache, and a compact watertight boundary-only BVH8 for non-convex entry and cavity re-entry.
+
+Measured on a continuous-energy ENDF/B-VIII.0 water-reflected $\text{UO}_2$ sphere (16 threads, 25,000 particles/batch, exact same `.h5m` Tet4 mesh and RNG seed, scoring `flux` and `fission` over all tetrahedra):
+
+| Tetrahedral Mesh | Estimator | MOAB `UnstructuredMesh` | **AetherMesh (Zero-MOAB)** | **Active Speedup** | **Init Speedup** | **Per-Tet Pearson $r$** | **Sum vs. Cell Tally** |
+|---|---|---:|---:|---:|---:|---:|---:|
+| **6,000 tets** ($10^3 \times 6$) | Track-length | 13,576 p/s (0.74 s init) | **164,711 p/s** (0.50 s init) | **12.13×** | **1.49×** | `1.000000000000` | `6.73e-15` |
+| **24,576 tets** ($16^3 \times 6$) | Track-length | 4,503 p/s (1.64 s init) | **198,207 p/s** (0.49 s init) | **44.02×** | **3.32×** | `1.000000000000` | `1.17e-14` |
+| **82,944 tets** ($24^3 \times 6$) | Track-length | 3,755 p/s (4.72 s init) | **164,233 p/s** (0.53 s init) | **43.73×** | **8.88×** | `1.000000000000` | `5.31e-15` |
+| **82,944 tets** ($24^3 \times 6$) | Collision | 31,296 p/s | **195,484 p/s** | **6.25×** | **8.88×** | `1.000000000000` | exact |
+| *Bare OpenMC baseline (no mesh tally)* | — | — | *267,640 p/s* | *61–73% of bare speed* | — | — | — |
+
+!!! tip "Native C++ VTK Output with Zero Extra Dependencies"
+    Setting `mesh.output = True` automatically exports `tally_<id>.<batch>.vtk` directly from C++ (ready for ParaView) without requiring MOAB, libMesh, or the `vtk` Python package.
+
+---
+
+## 5. Reproducing the Benchmarks
 
 === "Integration & Physics Suite"
 
