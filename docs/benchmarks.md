@@ -1,6 +1,6 @@
 # Benchmarks & Verification
 
-This page summarizes AetherMC's geometric exactness, raw ray-tracing throughput, unstructured tetrahedral mesh tally performance, and full continuous-energy OpenMC transport speed compared against **MOAB DAGMC (OBBTree)**, **Double-Down (Intel Embree 4.4.0)**, **MOAB `UnstructuredMesh`**, and **native analytic OpenMC CSG**.
+This page summarizes AetherMC's geometric exactness, raw ray-tracing throughput, unstructured tetrahedral mesh tally performance, and full continuous-energy OpenMC transport speed compared against **MOAB DAGMC (OBBTree)**, **Double-Down (Intel Embree 4.4.0)**, **XDG 0.14.1 (MOAB + Intel Embree 4.4.0)**, **MOAB `UnstructuredMesh`**, and **native analytic OpenMC CSG**.
 
 ## Hardware & Software Environment
 
@@ -9,7 +9,7 @@ This page summarizes AetherMC's geometric exactness, raw ray-tracing throughput,
 | CPU | AMD Ryzen 7 8745H (8 cores / 16 threads, Zen 4, AVX-512) |
 | Compiler | GCC 15.2.0 (`-O3 -march=native`, OpenMP) |
 | Monte Carlo Engine | OpenMC 0.16.0 (continuous-energy ENDF/B-VIII.0) |
-| Baselines | MOAB DAGMC (OBBTree), Double-Down + Intel Embree 4.4.0, MOAB `UnstructuredMesh` |
+| Baselines | MOAB DAGMC (OBBTree), Double-Down + Intel Embree 4.4.0, XDG 0.14.1 + Intel Embree 4.4.0, MOAB `UnstructuredMesh` |
 | AetherMC Build | Standalone zero-MOAB, zero-DAGMC, zero-Embree, zero-libMesh (`libaethermc.so`) |
 
 ### Benchmark CAD Models
@@ -41,11 +41,11 @@ AetherMC combines three complementary acceleration layers:
 
 ### Raw Ray-Tracing Speed & Memory Footprint (1 Thread & 16 Threads)
 
-| CAD Model | MOAB DAGMC (1T) | Double-Down Embree 4.4 (1T) | AetherMC (1T finite / INF) | Speedup (vs DAGMC / vs DD) | 16T: DD → AetherMC | Build Time / RAM |
-|---|---:|---:|---:|---:|---:|---:|
-| **PWR 7×7 Assembly** (35k tris) | 2,862 ns/ray | 256.3 ns/ray | **87.3 / 96.8 ns/ray** | **32.8× / 2.94×** | 30.0 → **104.1 Mray/s (3.47×)** | **50 ms / 3.2 MB** |
-| **ITER D-Torus Tokamak** (102k tris) | 4,690 ns/ray | 636.7 ns/ray | **66.3 / 145.5 ns/ray** | **70.7× / 9.60×** | 23.5 → **230.7 Mray/s (9.82×)** | **47 ms / 5.4 MB** |
-| **Pebble-Bed HTGR** (177k tris) | 2,872 ns/ray | 343.8 ns/ray | **72.9 / 100.5 ns/ray** | **39.4× / 4.72×** | 35.3 → **139.5 Mray/s (3.95×)** | **54 ms / 7.7 MB** |
+| CAD Model | MOAB DAGMC (1T) | Double-Down Embree 4.4 (1T) | XDG 0.14.1 Embree 4.4 (1T) | AetherMC (1T finite / INF) | Speedup (vs DAGMC / DD / XDG) | 16T: DD / XDG → AetherMC | Build / RAM |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| **PWR 7×7 Assembly** (35k tris) | 2,862 ns | 256.3 ns | 259.1 ns | **87.3 / 96.8 ns** | **32.8× / 2.94× / 2.97×** | 30.0 / 17.5 → **104.1 Mray/s** (**3.47× / 5.95×**) | **50 ms / 3.2 MB** |
+| **ITER D-Torus Tokamak** (102k tris) | 4,690 ns | 636.7 ns | 182.7 ns | **66.3 / 145.5 ns** | **70.7× / 9.60× / 2.76×** | 23.5 / 17.5 → **230.7 Mray/s** (**9.82× / 13.18×**) | **47 ms / 5.4 MB** |
+| **Pebble-Bed HTGR** (177k tris) | 2,872 ns | 343.8 ns | 216.8 ns | **72.9 / 100.5 ns** | **39.4× / 4.72× / 2.97×** | 35.3 / 14.7 → **139.5 Mray/s** (**3.95× / 9.49×**) | **54 ms / 7.7 MB** |
 
 !!! tip "Strict Faceted Parity Mode (`AETHERMC_ANALYTIC=0`)"
     When bit-exact agreement with faceted triangle chords is required (e.g., matching legacy MOAB/DAGMC benchmarks to 0 pcm), set `AETHERMC_ANALYTIC=0` (or `Config(enable_analytic_surfaces=False)`). Even in pure faceted mode, `QuadPack8 + NC-BVH8` achieves **94.6–133.0 ns/ray** (1T) with **2.6× lower memory** than unpacked triangle leaves.
@@ -82,21 +82,21 @@ To verify the end-to-end CAD workflow without `.h5m` or MOAB anywhere in the pip
 
 ---
 
-## 4. Unstructured Tetrahedral Volume Mesh Tallies (`AetherMesh` vs. MOAB)
+## 4. Unstructured Tetrahedral Volume Mesh Tallies (`AetherMesh` vs. MOAB & XDG 0.14.1)
 
-AetherMC includes **`AetherMesh`** (`openmc.UnstructuredMesh(..., library="aethermc")`), a zero-MOAB, zero-libMesh tetrahedral tally engine powered by **3D Morton Z-order cache locality**, **hot/cold struct splitting** (`TetPlanes` 128 B + `TetTopo` 20 B), **branchless pure-AVX2 4-plane stepping**, $O(1)$ face-neighbor adjacency walking with software prefetching, a **zero-copy OpenMC bridge**, and a watertight boundary-only BVH8 for non-convex entry and cavity re-entry.
+AetherMC includes **`AetherMesh`** (`openmc.UnstructuredMesh(..., library="aethermc")`), a zero-MOAB, zero-Embree, zero-libMesh tetrahedral tally engine powered by **3D Morton Z-order cache locality**, **hot/cold struct splitting** (`TetPlanes` 128 B + `TetTopo` 20 B), **branchless pure-AVX2 4-plane stepping**, $O(1)$ face-neighbor adjacency walking with software prefetching, a **zero-copy OpenMC bridge**, and a watertight boundary-only BVH8 for non-convex entry and cavity re-entry.
 
-Measured head-to-head on a continuous-energy ENDF/B-VIII.0 water-reflected $\text{UO}_2$ sphere (16 threads, 25,000 particles/batch, exact same `.h5m` Tet4 mesh and RNG seed, scoring `flux` and `fission` over all tetrahedra):
+Measured head-to-head on a continuous-energy ENDF/B-VIII.0 water-reflected $\text{UO}_2$ sphere (16 threads, 25,000 particles/batch, exact same programmatically generated `.h5m` Tet4 box mesh via `aethermc.TetMesh.from_box()` and RNG seed `12345`, scoring `flux` and `fission` over all tetrahedra):
 
-| Tetrahedral Mesh | Estimator | MOAB `UnstructuredMesh` | **AetherMesh (Zero-MOAB)** | **Active Speedup** | **Init Speedup** | **Per-Tet Pearson $r$** | **Sum vs. Cell Tally** |
+| Tetrahedral Mesh | Estimator | MOAB `UnstructuredMesh` | XDG 0.14.1 (`XDGMesh` Embree 4.4) | **AetherMesh (Zero-MOAB)** | **Speedup (vs MOAB / vs XDG)** | **Init Speedup (vs MOAB / XDG)** | **Per-Tet $r$ / Conservation** |
 |---|---|---:|---:|---:|---:|---:|---:|
-| **6,000 tets** ($10^3 \times 6$) | Track-length | 29,987 p/s (0.67 s init) | **326,338 p/s** (0.42 s init) | **10.88×** | **1.58×** | `1.000000000000` | `3.76e-15` |
-| **24,576 tets** ($16^3 \times 6$) | Track-length | 10,031 p/s (1.48 s init) | **315,943 p/s** (0.43 s init) | **31.50×** | **3.46×** | `1.000000000000` | `5.31e-15` |
-| **82,944 tets** ($24^3 \times 6$) | Track-length | 6,941 p/s (4.64 s init) | **257,368 p/s** (0.46 s init) | **37.08×** | **10.10×** | `1.000000000000` | `3.32e-15` |
-| **82,944 tets** ($24^3 \times 6$) | Collision | 103,549 p/s (4.66 s init) | **290,861 p/s** (0.46 s init) | **2.81×** | **10.06×** | `1.000000000000` | `4.64e-15` |
+| **6,000 tets** ($10^3 \times 6$) | Track-length | 29,987 p/s (0.67 s) | 164,929 p/s (0.48 s) | **326,338 p/s** (0.42 s) | **10.88× / 1.98×** | **1.58× / 1.14×** | `1.000000000000` / `3.76e-15` |
+| **24,576 tets** ($16^3 \times 6$) | Track-length | 10,031 p/s (1.48 s) | 148,796 p/s (0.55 s) | **315,943 p/s** (0.43 s) | **31.50× / 2.12×** | **3.46× / 1.28×** | `1.000000000000` / `5.31e-15` |
+| **82,944 tets** ($24^3 \times 6$) | Track-length | 6,941 p/s (4.64 s) | 126,350 p/s (0.76 s) | **257,368 p/s** (0.46 s) | **37.08× / 2.04×** | **10.10× / 1.65×** | `1.000000000000` / `3.32e-15` |
+| **82,944 tets** ($24^3 \times 6$) | Collision | 103,549 p/s (4.66 s) | **308,289 p/s** (0.74 s) | 290,861 p/s (0.46 s) | **2.81× / 0.94×** | **10.06× / 1.61×** | `1.000000000000` / `4.64e-15` |
 
 !!! tip "Native C++ VTK Output with Zero Extra Dependencies"
-    Setting `mesh.output = True` automatically exports `tally_<id>.<batch>.vtk` directly from C++ (ready for ParaView) without requiring MOAB, libMesh, or the `vtk` Python package.
+    Setting `mesh.output = True` automatically exports `tally_<id>.<batch>.vtk` directly from C++ (ready for ParaView) without requiring MOAB, Embree, libMesh, or the `vtk` Python package.
 
 ---
 
