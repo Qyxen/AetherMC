@@ -1,6 +1,6 @@
 # Installation
 
-AetherMC has **zero MOAB, zero DAGMC, and zero Embree dependencies**. You can install it as a standalone Python package, build the C++ shared library directly, or compile a full OpenMC executable with native AetherMC support.
+AetherMC has **zero MOAB, zero DAGMC, zero Embree, and zero libMesh dependencies**. You can install it as a standalone Python package, build the C++ shared library directly, or compile a full OpenMC executable with native AetherMC CAD geometry and unstructured tetrahedral mesh tally (`AetherMesh`) support.
 
 ## Prerequisites
 
@@ -83,8 +83,8 @@ cd AetherMC
 
 1. Compiles `libaethermc.so` (with pure-HDF5 `.h5m` and `.amc` support) into `build/aethermc/`.
 2. Copies `contrib/openmc` into `build/openmc_src/`.
-3. Overlays `integrations/openmc/` (`GeometryType::AETHER`, `AetherUniverse`, `AetherCell`, `AetherSurface`, `openmc.AetherMCUniverse`) and applies `openmc_hooks.patch`.
-4. Builds OpenMC in `build/openmc/` with `-DOPENMC_USE_AETHERMC=ON -DOPENMC_USE_DAGMC=OFF`.
+3. Overlays `integrations/openmc/` (`GeometryType::AETHER`, `AetherUniverse`, `AetherCell`, `AetherSurface`, `AetherMesh`, `openmc.AetherMCUniverse`) and applies `openmc_hooks.patch`.
+4. Builds OpenMC in `build/openmc/` with `-DOPENMC_USE_AETHERMC=ON -DOPENMC_USE_DAGMC=OFF -DOPENMC_USE_LIBMESH=OFF`.
 
 ### Build Script Options
 
@@ -108,7 +108,12 @@ Confirm the feature summary reports:
 ```text
 DAGMC support:         no
 AetherMC support:      yes
+XDG support:           no
+libMesh support:       no
 ```
+
+!!! tip "Runtime Analytic Distillation Toggle"
+    `Aether-ASD` per-surface analytic distillation is enabled by default (`AETHERMC_ANALYTIC=1`). To force strict bit-exact faceted triangle-chord mode (e.g., to match legacy faceted DAGMC benchmarks), export `AETHERMC_ANALYTIC=0` before running OpenMC or pass `aethermc.Config(enable_analytic_surfaces=False)` in Python.
 
 Verify dynamic linkage contains `libaethermc.so` and **no** MOAB, DAGMC, or Embree libraries:
 

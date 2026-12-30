@@ -16,7 +16,7 @@ Explore **full end-to-end Jupyter Notebook examples** covering AetherMC's Python
 
     ---
 
-    Generate & stitch multi-part binary `.stl` parts into `.amc`, run zero-MOAB OpenMC, and compare $k_{\text{eff}}$ directly against analytic CSG.
+    Generate & stitch multi-part binary `.stl` parts into `.amc`, run zero-MOAB OpenMC, and achieve **0.0 pcm** $k_{\text{eff}}$ parity with analytic CSG via `Aether-ASD`.
 
     [:octicons-arrow-right-24: Open Notebook](02_stl_to_openmc.ipynb)
 
@@ -24,7 +24,7 @@ Explore **full end-to-end Jupyter Notebook examples** covering AetherMC's Python
 
     ---
 
-    14.1 MeV D-T plasma ring inside a 102k-triangle non-convex D-torus blanket computing Tritium Breeding Ratio (`0.68144 ± 0.00216`).
+    14.1 MeV D-T plasma ring inside a 102k-triangle non-convex D-torus blanket computing Tritium Breeding Ratio (`0.68147 ± 0.00249`).
 
     [:octicons-arrow-right-24: Open Notebook](03_tokamak_tbr.ipynb)
 
@@ -32,7 +32,7 @@ Explore **full end-to-end Jupyter Notebook examples** covering AetherMC's Python
 
     ---
 
-    102-volume PWR assembly eigenvalue (`k = 0.15426`) plus OpenMC's official reflective CAD test (`refl/dagmc.h5m`).
+    102-volume PWR assembly eigenvalue (`k = 0.15261`, matching native CSG!) plus OpenMC's official reflective CAD test (`refl/dagmc.h5m`).
 
     [:octicons-arrow-right-24: Open Notebook](04_fission_and_reflective.ipynb)
 
