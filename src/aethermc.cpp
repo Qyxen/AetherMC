@@ -3,11 +3,13 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <cstdlib>
 #include <cstring>
 #include <immintrin.h>
 #include <iostream>
 #include <limits>
 #include <numeric>
+#include <unordered_map>
 
 #ifdef _OPENMP
 #include <omp.h>
@@ -79,7 +81,9 @@ struct RayPrecomp {
   double sx, sy, sz;
   int kx, ky, kz;
   float ox_f, oy_f, oz_f;
+  float ux_f, uy_f, uz_f;
   float inv_dx_f, inv_dy_f, inv_dz_f;
+  float neg_ox_ix_f, neg_oy_iy_f, neg_oz_iz_f;
 
   inline void init(const double org[3], const double dir[3]) {
     double ax = std::abs(dir[0]);
@@ -103,6 +107,9 @@ struct RayPrecomp {
     ox_f = static_cast<float>(org[0]);
     oy_f = static_cast<float>(org[1]);
     oz_f = static_cast<float>(org[2]);
+    ux_f = static_cast<float>(dir[0]);
+    uy_f = static_cast<float>(dir[1]);
+    uz_f = static_cast<float>(dir[2]);
     auto safe_inv = [](double d) -> float {
       if (std::abs(d) < 1e-30) return d < 0.0 ? -1e30f : 1e30f;
       return static_cast<float>(1.0 / d);
@@ -110,24 +117,31 @@ struct RayPrecomp {
     inv_dx_f = safe_inv(dir[0]);
     inv_dy_f = safe_inv(dir[1]);
     inv_dz_f = safe_inv(dir[2]);
+    neg_ox_ix_f = -ox_f * inv_dx_f;
+    neg_oy_iy_f = -oy_f * inv_dy_f;
+    neg_oz_iz_f = -oz_f * inv_dz_f;
   }
 };
 
 // =============================================================================
-// Binned SAH Binary BVH -> Greedy Surface-Area Collapse to BVH8
+// Binned SAH Binary BVH -> Greedy Surface-Area Collapse to BVH8 + Normal Cones
 // =============================================================================
 struct BinBVHNode {
   AABB64 bbox;
   int32_t left = -1;
   int32_t right = -1;
   int32_t first = 0;
-  int32_t count = 0;
+  int32_t count = 0;      // >0 if leaf
+  int32_t span_first = 0; // contiguous slice in TriBuildInfo[] for ALL nodes
+  int32_t span_count = 0;
   inline bool is_leaf() const { return count > 0; }
 };
 
 struct TriBuildInfo {
   AABB64 bbox;
   double centroid[3];
+  double normal[3] = {0.0, 0.0, 0.0};
+  bool valid_normal = false;
   int32_t orig_idx;
 };
 
@@ -146,6 +160,8 @@ static int32_t build_binary_bvh_recursive(
     cent_bbox.expand(infos[i].centroid);
   }
   nodes[node_idx].bbox = bbox;
+  nodes[node_idx].span_first = first;
+  nodes[node_idx].span_count = count;
 
   if (count <= 8) {
     nodes[node_idx].first = first;
@@ -249,9 +265,11 @@ static int32_t build_binary_bvh_recursive(
 template <typename PackBuilderFn>
 static int32_t collapse_to_bvh8(
     const std::vector<BinBVHNode>& bin_nodes,
+    const std::vector<TriBuildInfo>& infos,
     int32_t bin_root,
     std::vector<BVH8Node>& out_nodes,
     double aabb_pad,
+    bool build_normal_cones,
     PackBuilderFn&& emit_leaf_pack) {
   int32_t my_idx = static_cast<int32_t>(out_nodes.size());
   out_nodes.emplace_back();
@@ -289,7 +307,8 @@ static int32_t collapse_to_bvh8(
     tmp.min_y[k] = INF_F; tmp.max_y[k] = -INF_F;
     tmp.min_z[k] = INF_F; tmp.max_z[k] = -INF_F;
     tmp.child[k] = EMPTY_CHILD;
-    tmp.pad[k] = 0;
+    tmp.cn_x[k] = 0; tmp.cn_y[k] = 0; tmp.cn_z[k] = 0;
+    tmp.cn_thresh[k] = -128; // -128 disables backface culling
   }
 
   for (size_t k = 0; k < children.size(); ++k) {
@@ -304,18 +323,86 @@ static int32_t collapse_to_bvh8(
     tmp.min_z[k] = conserv_min_f32(cn.bbox.min[2], pad_z);
     tmp.max_z[k] = conserv_max_f32(cn.bbox.max[2], pad_z);
 
+    // Build zero-overhead conservative quantized normal cone for exiting-ray culling
+    if (build_normal_cones && cn.span_count > 0) {
+      double sx = 0.0, sy = 0.0, sz = 0.0;
+      bool all_valid = true;
+      for (int32_t i = cn.span_first; i < cn.span_first + cn.span_count; ++i) {
+        if (!infos[i].valid_normal) { all_valid = false; break; }
+        sx += infos[i].normal[0];
+        sy += infos[i].normal[1];
+        sz += infos[i].normal[2];
+      }
+      double slen = std::sqrt(sx * sx + sy * sy + sz * sz);
+      if (all_valid && slen > 1e-9) {
+        double ax = sx / slen, ay = sy / slen, az = sz / slen;
+        int qx = static_cast<int>(std::lround(ax * 120.0));
+        int qy = static_cast<int>(std::lround(ay * 120.0));
+        int qz = static_cast<int>(std::lround(az * 120.0));
+        qx = std::clamp(qx, -120, 120);
+        qy = std::clamp(qy, -120, 120);
+        qz = std::clamp(qz, -120, 120);
+        double qnorm = std::sqrt(static_cast<double>(qx * qx + qy * qy + qz * qz));
+        if (qnorm >= 10.0) {
+          double qhx = qx / qnorm, qhy = qy / qnorm, qhz = qz / qnorm;
+          double min_cos = 1.0;
+          for (int32_t i = cn.span_first; i < cn.span_first + cn.span_count; ++i) {
+            double c = infos[i].normal[0] * qhx + infos[i].normal[1] * qhy + infos[i].normal[2] * qhz;
+            if (c < min_cos) min_cos = c;
+          }
+          if (min_cos > 0.02) {
+            double sin_theta = std::sqrt(std::max(0.0, 1.0 - min_cos * min_cos));
+            // Conservative margin (-2.5 / 120 ~ -1.2 deg); guaranteed |q.u| <= 121 < 128
+            double thr_d = -qnorm * sin_theta - 2.5;
+            if (thr_d > -127.0) {
+              tmp.cn_x[k] = static_cast<int8_t>(qx);
+              tmp.cn_y[k] = static_cast<int8_t>(qy);
+              tmp.cn_z[k] = static_cast<int8_t>(qz);
+              tmp.cn_thresh[k] = static_cast<int8_t>(std::floor(thr_d));
+            }
+          }
+        }
+      }
+    }
+
     if (cn.is_leaf()) {
       int32_t local_pack_idx = emit_leaf_pack(cn.first, cn.count);
       tmp.child[k] = -(local_pack_idx + 1);
     } else {
       int32_t child_node = collapse_to_bvh8(
-          bin_nodes, children[k], out_nodes, aabb_pad, emit_leaf_pack);
+          bin_nodes, infos, children[k], out_nodes, aabb_pad, build_normal_cones, emit_leaf_pack);
       tmp.child[k] = child_node;
     }
   }
 
   out_nodes[my_idx] = tmp;
   return my_idx;
+}
+
+static inline double point_seg_dist2_2d(
+    double px, double py, double ax, double ay, double bx, double by) {
+  double abx = bx - ax, aby = by - ay;
+  double apx = px - ax, apy = py - ay;
+  double ab2 = abx * abx + aby * aby;
+  double t = (ab2 > 1e-30) ? std::clamp((apx * abx + apy * aby) / ab2, 0.0, 1.0) : 0.0;
+  double dx = apx - t * abx, dy = apy - t * aby;
+  return dx * dx + dy * dy;
+}
+
+static inline double point_tri_dist2_2d(
+    double px, double py,
+    double ax, double ay, double bx, double by, double cx, double cy) {
+  // Check if 2D point (px, py) is inside 2D triangle (a, b, c)
+  double c1 = (bx - ax) * (py - ay) - (by - ay) * (px - ax);
+  double c2 = (cx - bx) * (py - by) - (cy - by) * (px - bx);
+  double c3 = (ax - cx) * (py - cy) - (ay - cy) * (px - cx);
+  if ((c1 >= 0.0 && c2 >= 0.0 && c3 >= 0.0) || (c1 <= 0.0 && c2 <= 0.0 && c3 <= 0.0)) {
+    return 0.0;
+  }
+  double d1 = point_seg_dist2_2d(px, py, ax, ay, bx, by);
+  double d2 = point_seg_dist2_2d(px, py, bx, by, cx, cy);
+  double d3 = point_seg_dist2_2d(px, py, cx, cy, ax, ay);
+  return std::min({d1, d2, d3});
 }
 
 static inline double point_tri_dist2(
@@ -370,67 +457,86 @@ static inline double point_tri_dist2(
 static inline uint32_t intersect_bvh8_node(
     const BVH8Node& node,
     const RayPrecomp& ray,
+    float t_min_f,
     float t_best_f,
+    bool cull_backface,
     float tnear_out[8]) {
 #if defined(__AVX2__)
-  const __m256 vox = _mm256_set1_ps(ray.ox_f);
-  const __m256 voy = _mm256_set1_ps(ray.oy_f);
-  const __m256 voz = _mm256_set1_ps(ray.oz_f);
   const __m256 vix = _mm256_set1_ps(ray.inv_dx_f);
   const __m256 viy = _mm256_set1_ps(ray.inv_dy_f);
   const __m256 viz = _mm256_set1_ps(ray.inv_dz_f);
+  const __m256 vnx = _mm256_set1_ps(ray.neg_ox_ix_f);
+  const __m256 vny = _mm256_set1_ps(ray.neg_oy_iy_f);
+  const __m256 vnz = _mm256_set1_ps(ray.neg_oz_iz_f);
 
-  __m256 tx0 = _mm256_mul_ps(_mm256_sub_ps(_mm256_load_ps(node.min_x), vox), vix);
-  __m256 tx1 = _mm256_mul_ps(_mm256_sub_ps(_mm256_load_ps(node.max_x), vox), vix);
+  __m256 tx0 = _mm256_fmadd_ps(_mm256_load_ps(node.min_x), vix, vnx);
+  __m256 tx1 = _mm256_fmadd_ps(_mm256_load_ps(node.max_x), vix, vnx);
   __m256 tmin_x = _mm256_min_ps(tx0, tx1);
   __m256 tmax_x = _mm256_max_ps(tx0, tx1);
 
-  __m256 ty0 = _mm256_mul_ps(_mm256_sub_ps(_mm256_load_ps(node.min_y), voy), viy);
-  __m256 ty1 = _mm256_mul_ps(_mm256_sub_ps(_mm256_load_ps(node.max_y), voy), viy);
+  __m256 ty0 = _mm256_fmadd_ps(_mm256_load_ps(node.min_y), viy, vny);
+  __m256 ty1 = _mm256_fmadd_ps(_mm256_load_ps(node.max_y), viy, vny);
   __m256 tmin_y = _mm256_min_ps(ty0, ty1);
   __m256 tmax_y = _mm256_max_ps(ty0, ty1);
 
-  __m256 tz0 = _mm256_mul_ps(_mm256_sub_ps(_mm256_load_ps(node.min_z), voz), viz);
-  __m256 tz1 = _mm256_mul_ps(_mm256_sub_ps(_mm256_load_ps(node.max_z), voz), viz);
+  __m256 tz0 = _mm256_fmadd_ps(_mm256_load_ps(node.min_z), viz, vnz);
+  __m256 tz1 = _mm256_fmadd_ps(_mm256_load_ps(node.max_z), viz, vnz);
   __m256 tmin_z = _mm256_min_ps(tz0, tz1);
   __m256 tmax_z = _mm256_max_ps(tz0, tz1);
 
-  __m256 tnear = _mm256_max_ps(_mm256_max_ps(tmin_x, tmin_y), _mm256_max_ps(tmin_z, _mm256_set1_ps(-1e-4f)));
+  __m256 tnear = _mm256_max_ps(_mm256_max_ps(tmin_x, tmin_y), _mm256_max_ps(tmin_z, _mm256_set1_ps(t_min_f)));
   __m256 tfar_raw = _mm256_min_ps(_mm256_min_ps(tmax_x, tmax_y), tmax_z);
   __m256 tfar_pad = _mm256_add_ps(_mm256_mul_ps(tfar_raw, _mm256_set1_ps(1.00001f)), _mm256_set1_ps(1e-4f));
   __m256 tfar = _mm256_min_ps(tfar_pad, _mm256_set1_ps(t_best_f));
 
   _mm256_storeu_ps(tnear_out, tnear);
   __m256 cmp = _mm256_cmp_ps(tnear, tfar, _CMP_LE_OQ);
+
+  if (cull_backface) {
+    __m256 qx = _mm256_cvtepi32_ps(_mm256_cvtepi8_epi32(_mm_loadl_epi64(reinterpret_cast<const __m128i*>(node.cn_x))));
+    __m256 qy = _mm256_cvtepi32_ps(_mm256_cvtepi8_epi32(_mm_loadl_epi64(reinterpret_cast<const __m128i*>(node.cn_y))));
+    __m256 qz = _mm256_cvtepi32_ps(_mm256_cvtepi8_epi32(_mm_loadl_epi64(reinterpret_cast<const __m128i*>(node.cn_z))));
+    __m256 qt = _mm256_cvtepi32_ps(_mm256_cvtepi8_epi32(_mm_loadl_epi64(reinterpret_cast<const __m128i*>(node.cn_thresh))));
+    __m256 qdot = _mm256_fmadd_ps(qx, _mm256_set1_ps(ray.ux_f),
+                  _mm256_fmadd_ps(qy, _mm256_set1_ps(ray.uy_f),
+                                  _mm256_mul_ps(qz, _mm256_set1_ps(ray.uz_f))));
+    cmp = _mm256_and_ps(cmp, _mm256_cmp_ps(qdot, qt, _CMP_GE_OQ));
+  }
   return static_cast<uint32_t>(_mm256_movemask_ps(cmp));
 #else
   uint32_t mask = 0;
   for (int k = 0; k < 8; ++k) {
-    float tx0 = (node.min_x[k] - ray.ox_f) * ray.inv_dx_f;
-    float tx1 = (node.max_x[k] - ray.ox_f) * ray.inv_dx_f;
-    float ty0 = (node.min_y[k] - ray.oy_f) * ray.inv_dy_f;
-    float ty1 = (node.max_y[k] - ray.oy_f) * ray.inv_dy_f;
-    float tz0 = (node.min_z[k] - ray.oz_f) * ray.inv_dz_f;
-    float tz1 = (node.max_z[k] - ray.oz_f) * ray.inv_dz_f;
-    float tn = std::max({std::min(tx0, tx1), std::min(ty0, ty1), std::min(tz0, tz1), -1e-4f});
+    float tx0 = node.min_x[k] * ray.inv_dx_f + ray.neg_ox_ix_f;
+    float tx1 = node.max_x[k] * ray.inv_dx_f + ray.neg_ox_ix_f;
+    float ty0 = node.min_y[k] * ray.inv_dy_f + ray.neg_oy_iy_f;
+    float ty1 = node.max_y[k] * ray.inv_dy_f + ray.neg_oy_iy_f;
+    float tz0 = node.min_z[k] * ray.inv_dz_f + ray.neg_oz_iz_f;
+    float tz1 = node.max_z[k] * ray.inv_dz_f + ray.neg_oz_iz_f;
+    float tn = std::max({std::min(tx0, tx1), std::min(ty0, ty1), std::min(tz0, tz1), t_min_f});
     float tf_raw = std::min({std::max(tx0, tx1), std::max(ty0, ty1), std::max(tz0, tz1)});
     float tf = std::min(tf_raw * 1.00001f + 1e-4f, t_best_f);
     tnear_out[k] = tn;
-    if (tn <= tf) mask |= (1u << k);
+    if (tn <= tf) {
+      if (cull_backface) {
+        float qdot = node.cn_x[k] * ray.ux_f + node.cn_y[k] * ray.uy_f + node.cn_z[k] * ray.uz_f;
+        if (qdot < static_cast<float>(node.cn_thresh[k])) continue;
+      }
+      mask |= (1u << k);
+    }
   }
   return mask;
 #endif
 }
 
 // =============================================================================
-// SINGLE-PASS PURE AVX-512 FP64 WATERTIGHT WOOP-8 KERNEL!
-// - Explicit FMA for vertex shearing (identical per shared vertex -> 100% watertight!)
-// - Strictly non-FMA mul+sub (fp-contract=off) for U,V,W -> bit-exact antisymmetry!
-// - ZERO indirection, ZERO error-bound overhead, ZERO divisions until hit!
+// SINGLE-PASS PURE AVX-512 FP64 16-TRIANGLE (8-QUAD) WATERTIGHT WOOP KERNEL!
+// - Shares diagonal (A, C) between T1=(A,B,C) and T2=(A,C,D) -> 4 vertices/quad!
+// - Computes E_CA = Cx*Ay - Cy*Ax ONCE and negates for T2 -> exact antisymmetry!
+// - 32% smaller memory than 2x TriPack8, 2x smaller BVH8, ZERO pointer chases!
 // =============================================================================
 __attribute__((optimize("fp-contract=off")))
-static inline void intersect_tripack8_exiting(
-    const TriPack8& pack,
+static inline void intersect_quadpack8_exiting(
+    const QuadPack8& pack,
     const RayPrecomp& ray,
     int32_t exclude_tri_id,
     double neg_tol,
@@ -442,10 +548,8 @@ static inline void intersect_tripack8_exiting(
   const __m512d voz = _mm512_set1_pd(ray.oz_p);
   const __m512d vsx = _mm512_set1_pd(ray.sx);
   const __m512d vsy = _mm512_set1_pd(ray.sy);
-
   const int kx = ray.kx, ky = ray.ky, kz = ray.kz;
 
-  // Vertex shears using explicit FMA (vertex-invariant -> 100% watertight, saves 6 instructions!)
   __m512d az = _mm512_sub_pd(_mm512_load_pd(pack.v[0][kz]), voz);
   __m512d ax = _mm512_fnmadd_pd(vsx, az, _mm512_sub_pd(_mm512_load_pd(pack.v[0][kx]), vox));
   __m512d ay = _mm512_fnmadd_pd(vsy, az, _mm512_sub_pd(_mm512_load_pd(pack.v[0][ky]), voy));
@@ -458,59 +562,101 @@ static inline void intersect_tripack8_exiting(
   __m512d cx = _mm512_fnmadd_pd(vsx, cz, _mm512_sub_pd(_mm512_load_pd(pack.v[2][kx]), vox));
   __m512d cy = _mm512_fnmadd_pd(vsy, cz, _mm512_sub_pd(_mm512_load_pd(pack.v[2][ky]), voy));
 
-  // Strictly antisymmetric IEEE-754 edge functions (NO FMA contraction -> ZERO cracks!)
-  __m512d U = _mm512_sub_pd(_mm512_mul_pd(bx, cy), _mm512_mul_pd(by, cx));
-  __m512d V = _mm512_sub_pd(_mm512_mul_pd(cx, ay), _mm512_mul_pd(cy, ax));
-  __m512d W = _mm512_sub_pd(_mm512_mul_pd(ax, by), _mm512_mul_pd(ay, bx));
+  __m512d dz = _mm512_sub_pd(_mm512_load_pd(pack.v[3][kz]), voz);
+  __m512d dx = _mm512_fnmadd_pd(vsx, dz, _mm512_sub_pd(_mm512_load_pd(pack.v[3][kx]), vox));
+  __m512d dy = _mm512_fnmadd_pd(vsy, dz, _mm512_sub_pd(_mm512_load_pd(pack.v[3][ky]), voy));
 
   const __m512d zero = _mm512_setzero_pd();
-  __mmask8 m = _mm512_cmp_pd_mask(U, zero, _CMP_GE_OQ);
-  m &= _mm512_cmp_pd_mask(V, zero, _CMP_GE_OQ);
-  m &= _mm512_cmp_pd_mask(W, zero, _CMP_GE_OQ);
+  __m512d E_ca = _mm512_sub_pd(_mm512_mul_pd(cx, ay), _mm512_mul_pd(cy, ax));
 
-  if (__builtin_expect(m == 0, 1)) return;
+  // Triangle 1: (A, B, C)
+  __m512d U1 = _mm512_sub_pd(_mm512_mul_pd(bx, cy), _mm512_mul_pd(by, cx));
+  __m512d W1 = _mm512_sub_pd(_mm512_mul_pd(ax, by), _mm512_mul_pd(ay, bx));
+  __mmask8 m1 = _mm512_cmp_pd_mask(E_ca, zero, _CMP_GE_OQ) &
+                _mm512_cmp_pd_mask(U1, zero, _CMP_GE_OQ) &
+                _mm512_cmp_pd_mask(W1, zero, _CMP_GE_OQ);
 
-  __m512d det = _mm512_add_pd(_mm512_add_pd(U, V), W);
-  m &= _mm512_cmp_pd_mask(det, zero, _CMP_GT_OQ);
-  if (m == 0) return;
+  // Triangle 2: (A, C, D) sharing -E_ca
+  __m512d U2 = _mm512_sub_pd(_mm512_mul_pd(cx, dy), _mm512_mul_pd(cy, dx));
+  __m512d V2 = _mm512_sub_pd(_mm512_mul_pd(dx, ay), _mm512_mul_pd(dy, ax));
+  __m512d W2 = _mm512_sub_pd(zero, E_ca);
+  __mmask8 m2 = _mm512_cmp_pd_mask(W2, zero, _CMP_GE_OQ) &
+                _mm512_cmp_pd_mask(U2, zero, _CMP_GE_OQ) &
+                _mm512_cmp_pd_mask(V2, zero, _CMP_GE_OQ);
 
-  __m512d T = _mm512_mul_pd(
-      _mm512_fmadd_pd(U, az, _mm512_fmadd_pd(V, bz, _mm512_mul_pd(W, cz))),
-      _mm512_set1_pd(ray.sz));
+  if (__builtin_expect((m1 | m2) == 0, 1)) return;
 
-  __m512d t_min_bound = _mm512_mul_pd(_mm512_set1_pd(-neg_tol), det);
-  m &= _mm512_cmp_pd_mask(T, t_min_bound, _CMP_GE_OQ);
-  if (best.dist < INF_D) {
-    __m512d t_max_bound = _mm512_mul_pd(_mm512_set1_pd(best.dist), det);
-    m &= _mm512_cmp_pd_mask(T, t_max_bound, _CMP_LT_OQ);
+  if (m1) {
+    __m512d det = _mm512_add_pd(_mm512_add_pd(U1, E_ca), W1);
+    m1 &= _mm512_cmp_pd_mask(det, zero, _CMP_GT_OQ);
+    if (m1) {
+      __m512d T = _mm512_mul_pd(
+          _mm512_fmadd_pd(U1, az, _mm512_fmadd_pd(E_ca, bz, _mm512_mul_pd(W1, cz))),
+          _mm512_set1_pd(ray.sz));
+      m1 &= _mm512_cmp_pd_mask(T, _mm512_mul_pd(_mm512_set1_pd(-neg_tol), det), _CMP_GE_OQ);
+      if (best.dist < INF_D) {
+        m1 &= _mm512_cmp_pd_mask(T, _mm512_mul_pd(_mm512_set1_pd(best.dist), det), _CMP_LT_OQ);
+      }
+      if (m1) {
+        alignas(64) double Ta[8], da[8];
+        _mm512_store_pd(Ta, T);
+        _mm512_store_pd(da, det);
+        uint32_t bits = static_cast<uint32_t>(m1);
+        while (bits) {
+          int i = __builtin_ctz(bits);
+          bits &= (bits - 1);
+          int32_t tid = pack.tri_id1[i];
+          if (tid == exclude_tri_id || tid < 0) continue;
+          double t = Ta[i] / da[i];
+          if (t < 0.0) t = 0.0;
+          if (t < best.dist) {
+            best.dist = t;
+            best.surf_idx = pack.surf_idx[i];
+            best.next_vol_idx = pack.next_vol[i];
+            best.tri_id = tid;
+            t_best_f = std::nextafter(static_cast<float>(t), INF_F);
+          }
+        }
+      }
+    }
   }
-  if (m == 0) return;
-
-  alignas(64) double T_arr[8], det_arr[8];
-  _mm512_store_pd(T_arr, T);
-  _mm512_store_pd(det_arr, det);
-
-  uint32_t bits = static_cast<uint32_t>(m);
-  while (bits) {
-    int i = __builtin_ctz(bits);
-    bits &= (bits - 1);
-    int32_t tid = pack.tri_id[i];
-    if (tid == exclude_tri_id || tid < 0) continue;
-    double t = T_arr[i] / det_arr[i];
-    if (t < 0.0) t = 0.0;
-    if (t < best.dist) {
-      best.dist = t;
-      best.surf_idx = pack.surf_idx[i];
-      best.next_vol_idx = pack.next_vol[i];
-      best.tri_id = tid;
-      t_best_f = std::nextafter(static_cast<float>(t), INF_F);
+  if (m2) {
+    __m512d det = _mm512_add_pd(_mm512_add_pd(U2, V2), W2);
+    m2 &= _mm512_cmp_pd_mask(det, zero, _CMP_GT_OQ);
+    if (m2) {
+      __m512d T = _mm512_mul_pd(
+          _mm512_fmadd_pd(U2, az, _mm512_fmadd_pd(V2, cz, _mm512_mul_pd(W2, dz))),
+          _mm512_set1_pd(ray.sz));
+      m2 &= _mm512_cmp_pd_mask(T, _mm512_mul_pd(_mm512_set1_pd(-neg_tol), det), _CMP_GE_OQ);
+      if (best.dist < INF_D) {
+        m2 &= _mm512_cmp_pd_mask(T, _mm512_mul_pd(_mm512_set1_pd(best.dist), det), _CMP_LT_OQ);
+      }
+      if (m2) {
+        alignas(64) double Ta[8], da[8];
+        _mm512_store_pd(Ta, T);
+        _mm512_store_pd(da, det);
+        uint32_t bits = static_cast<uint32_t>(m2);
+        while (bits) {
+          int i = __builtin_ctz(bits);
+          bits &= (bits - 1);
+          int32_t tid = pack.tri_id2[i];
+          if (tid == exclude_tri_id || tid < 0) continue;
+          double t = Ta[i] / da[i];
+          if (t < 0.0) t = 0.0;
+          if (t < best.dist) {
+            best.dist = t;
+            best.surf_idx = pack.surf_idx[i];
+            best.next_vol_idx = pack.next_vol[i];
+            best.tri_id = tid;
+            t_best_f = std::nextafter(static_cast<float>(t), INF_F);
+          }
+        }
+      }
     }
   }
 #else
   const int kx = ray.kx, ky = ray.ky, kz = ray.kz;
   for (int i = 0; i < pack.count; ++i) {
-    int32_t tid = pack.tri_id[i];
-    if (tid == exclude_tri_id || tid < 0) continue;
     double az = pack.v[0][kz][i] - ray.oz_p;
     double ax = std::fma(-ray.sx, az, pack.v[0][kx][i] - ray.ox_p);
     double ay = std::fma(-ray.sy, az, pack.v[0][ky][i] - ray.oy_p);
@@ -520,28 +666,55 @@ static inline void intersect_tripack8_exiting(
     double cz = pack.v[2][kz][i] - ray.oz_p;
     double cx = std::fma(-ray.sx, cz, pack.v[2][kx][i] - ray.ox_p);
     double cy = std::fma(-ray.sy, cz, pack.v[2][ky][i] - ray.oy_p);
-    double U = (bx * cy) - (by * cx);
-    double V = (cx * ay) - (cy * ax);
-    double W = (ax * by) - (ay * bx);
-    if (U < 0.0 || V < 0.0 || W < 0.0) continue;
-    double det = U + V + W;
-    if (det <= 0.0) continue;
-    double T = (U * az + V * bz + W * cz) * ray.sz;
-    if (T < -neg_tol * det) continue;
-    if (best.dist < INF_D && T >= best.dist * det) continue;
-    double t = T / det;
-    if (t < 0.0) t = 0.0;
-    if (t < best.dist) {
-      best.dist = t; best.surf_idx = pack.surf_idx[i]; best.next_vol_idx = pack.next_vol[i]; best.tri_id = tid;
-      t_best_f = std::nextafter(static_cast<float>(t), INF_F);
+    double E_ca = (cx * ay) - (cy * ax);
+
+    int32_t tid1 = pack.tri_id1[i];
+    if (tid1 >= 0 && tid1 != exclude_tri_id && E_ca >= 0.0) {
+      double U1 = (bx * cy) - (by * cx);
+      double W1 = (ax * by) - (ay * bx);
+      if (U1 >= 0.0 && W1 >= 0.0) {
+        double det = U1 + E_ca + W1;
+        if (det > 0.0) {
+          double T = (U1 * az + E_ca * bz + W1 * cz) * ray.sz;
+          if (T >= -neg_tol * det && (best.dist == INF_D || T < best.dist * det)) {
+            double t = T / det; if (t < 0.0) t = 0.0;
+            if (t < best.dist) {
+              best.dist = t; best.surf_idx = pack.surf_idx[i]; best.next_vol_idx = pack.next_vol[i]; best.tri_id = tid1;
+              t_best_f = std::nextafter(static_cast<float>(t), INF_F);
+            }
+          }
+        }
+      }
+    }
+    int32_t tid2 = pack.tri_id2[i];
+    if (tid2 >= 0 && tid2 != exclude_tri_id && E_ca <= 0.0) {
+      double dz = pack.v[3][kz][i] - ray.oz_p;
+      double dx = std::fma(-ray.sx, dz, pack.v[3][kx][i] - ray.ox_p);
+      double dy = std::fma(-ray.sy, dz, pack.v[3][ky][i] - ray.oy_p);
+      double U2 = (cx * dy) - (cy * dx);
+      double V2 = (dx * ay) - (dy * ax);
+      double W2 = -E_ca;
+      if (U2 >= 0.0 && V2 >= 0.0) {
+        double det = U2 + V2 + W2;
+        if (det > 0.0) {
+          double T = (U2 * az + V2 * cz + W2 * dz) * ray.sz;
+          if (T >= -neg_tol * det && (best.dist == INF_D || T < best.dist * det)) {
+            double t = T / det; if (t < 0.0) t = 0.0;
+            if (t < best.dist) {
+              best.dist = t; best.surf_idx = pack.surf_idx[i]; best.next_vol_idx = pack.next_vol[i]; best.tri_id = tid2;
+              t_best_f = std::nextafter(static_cast<float>(t), INF_F);
+            }
+          }
+        }
+      }
     }
   }
 #endif
 }
 
 __attribute__((optimize("fp-contract=off")))
-static inline void intersect_tripack8_general(
-    const TriPack8& pack,
+static inline void intersect_quadpack8_general(
+    const QuadPack8& pack,
     const RayPrecomp& ray,
     int32_t exclude_tri_id,
     int ray_orientation,
@@ -550,9 +723,31 @@ static inline void intersect_tripack8_general(
     double& hit_det_out,
     float& t_best_f) {
   const int kx = ray.kx, ky = ray.ky, kz = ray.kz;
+  auto test_tri = [&](int i, int32_t tid, double U, double V, double W, double z0, double z1, double z2) {
+    if (tid < 0 || tid == exclude_tri_id) return;
+    bool pos = (U >= 0.0 && V >= 0.0 && W >= 0.0);
+    bool neg = (U <= 0.0 && V <= 0.0 && W <= 0.0);
+    if (ray_orientation > 0 && !pos) return;
+    if (ray_orientation < 0 && !neg) return;
+    if (!pos && !neg) return;
+    double det = U + V + W;
+    if (det == 0.0) return;
+    if (ray_orientation > 0 && det <= 0.0) return;
+    if (ray_orientation < 0 && det >= 0.0) return;
+    double T = (U * z0 + V * z1 + W * z2) * ray.sz;
+    double t = T / det;
+    if (t < -neg_tol) return;
+    if (t < 0.0) t = 0.0;
+    if (t < best.dist) {
+      best.dist = t;
+      best.surf_idx = pack.surf_idx[i];
+      best.next_vol_idx = pack.next_vol[i];
+      best.tri_id = tid;
+      hit_det_out = det;
+      t_best_f = std::nextafter(static_cast<float>(t), INF_F);
+    }
+  };
   for (int i = 0; i < pack.count; ++i) {
-    int32_t tid = pack.tri_id[i];
-    if (tid == exclude_tri_id || tid < 0) continue;
     double az = pack.v[0][kz][i] - ray.oz_p;
     double ax = std::fma(-ray.sx, az, pack.v[0][kx][i] - ray.ox_p);
     double ay = std::fma(-ray.sy, az, pack.v[0][ky][i] - ray.oy_p);
@@ -562,26 +757,13 @@ static inline void intersect_tripack8_general(
     double cz = pack.v[2][kz][i] - ray.oz_p;
     double cx = std::fma(-ray.sx, cz, pack.v[2][kx][i] - ray.ox_p);
     double cy = std::fma(-ray.sy, cz, pack.v[2][ky][i] - ray.oy_p);
-    double U = (bx * cy) - (by * cx);
-    double V = (cx * ay) - (cy * ax);
-    double W = (ax * by) - (ay * bx);
-    bool pos = (U >= 0.0 && V >= 0.0 && W >= 0.0);
-    bool neg = (U <= 0.0 && V <= 0.0 && W <= 0.0);
-    if (ray_orientation > 0 && !pos) continue;
-    if (ray_orientation < 0 && !neg) continue;
-    if (!pos && !neg) continue;
-    double det = U + V + W;
-    if (det == 0.0) continue;
-    if (ray_orientation > 0 && det <= 0.0) continue;
-    if (ray_orientation < 0 && det >= 0.0) continue;
-    double T = (U * az + V * bz + W * cz) * ray.sz;
-    double t = T / det;
-    if (t < -neg_tol) continue;
-    if (t < 0.0) t = 0.0;
-    if (t < best.dist) {
-      best.dist = t; best.surf_idx = pack.surf_idx[i]; best.next_vol_idx = pack.next_vol[i]; best.tri_id = tid;
-      hit_det_out = det;
-      t_best_f = std::nextafter(static_cast<float>(t), INF_F);
+    double E_ca = (cx * ay) - (cy * ax);
+    test_tri(i, pack.tri_id1[i], (bx * cy) - (by * cx), E_ca, (ax * by) - (ay * bx), az, bz, cz);
+    if (pack.tri_id2[i] >= 0) {
+      double dz = pack.v[3][kz][i] - ray.oz_p;
+      double dx = std::fma(-ray.sx, dz, pack.v[3][kx][i] - ray.ox_p);
+      double dy = std::fma(-ray.sy, dz, pack.v[3][ky][i] - ray.oy_p);
+      test_tri(i, pack.tri_id2[i], (cx * dy) - (cy * dx), (dx * ay) - (dy * ax), -E_ca, az, cz, dz);
     }
   }
 }
@@ -704,6 +886,7 @@ bool Engine::build(const MeshInput& input) {
   global_packs_.clear();
   tri_normals_.clear();
   csdf_voxels_.clear();
+  asd_.clear();
   csdf_enabled_ = false;
   implicit_complement_idx_ = -1;
   stats_ = BuildStats{};
@@ -739,6 +922,18 @@ bool Engine::build(const MeshInput& input) {
     sd.bc = input.surfaces[i].bc;
   }
 
+  // Pillar 5: Automatic Per-Surface Analytic Surface Distillation (Aether-ASD)
+  bool use_asd = cfg_.enable_analytic_surfaces;
+  if (const char* env_asd = std::getenv("AETHERMC_ANALYTIC")) {
+    if (env_asd[0] == '0') use_asd = false;
+    else if (env_asd[0] == '1') use_asd = true;
+  }
+  if (use_asd) {
+    asd_.distill(input, 1e-4);
+  }
+
+  std::vector<AABB64> vol_full_bboxes(n_vols);
+  std::vector<bool> vol_has_any_tri(n_vols, false);
   std::vector<RawTri> global_tris;
   global_tris.reserve(n_tris);
   std::vector<std::vector<RawTri>> per_vol_tris(n_vols);
@@ -771,10 +966,27 @@ bool Engine::build(const MeshInput& input) {
     int32_t fwd_v = sd.fwd_vol_idx;
     int32_t bwd_v = sd.bwd_vol_idx;
 
+    if (fwd_v >= 0 && fwd_v < n_vols) {
+      vol_full_bboxes[fwd_v].expand(p0);
+      vol_full_bboxes[fwd_v].expand(p1);
+      vol_full_bboxes[fwd_v].expand(p2);
+      vol_has_any_tri[fwd_v] = true;
+    }
+    if (bwd_v >= 0 && bwd_v < n_vols && bwd_v != fwd_v) {
+      vol_full_bboxes[bwd_v].expand(p0);
+      vol_full_bboxes[bwd_v].expand(p1);
+      vol_full_bboxes[bwd_v].expand(p2);
+      vol_has_any_tri[bwd_v] = true;
+    }
+
+    // Skip distilled surfaces from triangle BVHs (handled analytically by asd_!)
+    if (asd_.is_distilled(s_idx)) continue;
+
     RawTri gt{};
     gt.v[0][0] = p0[0]; gt.v[0][1] = p0[1]; gt.v[0][2] = p0[2];
     gt.v[1][0] = p1[0]; gt.v[1][1] = p1[1]; gt.v[1][2] = p1[2];
     gt.v[2][0] = p2[0]; gt.v[2][1] = p2[1]; gt.v[2][2] = p2[2];
+    gt.v_idx[0] = i0; gt.v_idx[1] = i1; gt.v_idx[2] = i2;
     gt.surf_idx = s_idx;
     gt.next_vol = fwd_v;
     gt.bwd_vol = bwd_v;
@@ -791,14 +1003,26 @@ bool Engine::build(const MeshInput& input) {
       std::swap(vt.v[1][0], vt.v[2][0]);
       std::swap(vt.v[1][1], vt.v[2][1]);
       std::swap(vt.v[1][2], vt.v[2][2]);
+      std::swap(vt.v_idx[1], vt.v_idx[2]);
       vt.next_vol = fwd_v;
       per_vol_tris[bwd_v].push_back(vt);
     }
   }
 
+  for (int32_t v = 0; v < n_vols; ++v) {
+    volumes_[v].has_analytic = asd_.volume_has_analytic(v);
+    if (vol_has_any_tri[v]) {
+      for (int a = 0; a < 3; ++a) {
+        volumes_[v].bbox_min[a] = vol_full_bboxes[v].min[a];
+        volumes_[v].bbox_max[a] = vol_full_bboxes[v].max[a];
+      }
+      volumes_[v].diag_scale = std::max(vol_full_bboxes[v].diag(), 1e-6);
+    }
+  }
+
   stats_.num_volumes = n_vols;
   stats_.num_surfaces = n_surfs;
-  stats_.num_unique_tris = static_cast<int32_t>(global_tris.size());
+  stats_.num_unique_tris = next_tri_id;
 
   auto t_bvh_start = std::chrono::high_resolution_clock::now();
   std::vector<PerVolBuildResult> results(n_vols);
@@ -839,14 +1063,17 @@ bool Engine::build(const MeshInput& input) {
     int ins_cnt = 0;
 #pragma omp parallel for schedule(dynamic, 1) reduction(+ : ins_cnt)
     for (int v = 0; v < n_vols; ++v) {
-      if (volumes_[v].num_tris == 0 || volumes_[v].is_implicit_complement || volumes_[v].is_graveyard)
+      if (volumes_[v].num_tris == 0 || volumes_[v].has_analytic ||
+          volumes_[v].is_implicit_complement || volumes_[v].is_graveyard)
         continue;
       compute_inscribed_primitives(volumes_[v], per_vol_tris[v]);
-      if (volumes_[v].has_inscribed_sphere || volumes_[v].has_inscribed_cyl) ins_cnt++;
+      if (volumes_[v].has_inscribed_sphere || volumes_[v].has_inscribed_cyl) {
+        ins_cnt++;
+      }
     }
     stats_.num_inscribed_volumes = ins_cnt;
 
-    if (!global_tris.empty()) {
+    if (!global_tris.empty() || !asd_.empty()) {
       build_csdf_grid();
     }
     auto t_csdf_end = std::chrono::high_resolution_clock::now();
@@ -860,12 +1087,13 @@ bool Engine::build(const MeshInput& input) {
 
   stats_.memory_bytes =
       vol_nodes_.size() * sizeof(BVH8Node) +
-      vol_packs_.size() * sizeof(TriPack8) +
+      vol_packs_.size() * sizeof(QuadPack8) +
       plane_packs_.size() * sizeof(PlanePack8) +
       global_nodes_.size() * sizeof(BVH8Node) +
       global_packs_.size() * sizeof(GlobalTriPack8) +
       tri_normals_.size() * sizeof(TriNormal) +
-      csdf_voxels_.size() * sizeof(CSDFVoxel);
+      csdf_voxels_.size() * sizeof(CSDFVoxel) +
+      asd_.memory_bytes();
 
   return true;
 }
@@ -878,38 +1106,110 @@ void Engine::build_single_volume(
     return;
   }
 
-  AABB64 vbbox;
-  for (const auto& t : tris) {
-    vbbox.expand(t.v[0]);
-    vbbox.expand(t.v[1]);
-    vbbox.expand(t.v[2]);
-  }
-  for (int a = 0; a < 3; ++a) {
-    vd.bbox_min[a] = vbbox.min[a];
-    vd.bbox_max[a] = vbbox.max[a];
-  }
-  vd.diag_scale = std::max(vbbox.diag(), 1e-6);
+  // Pair adjacent same-surface triangles along shared diagonal into watertight Quads!
+  struct RawQuad {
+    double v[4][3];
+    int32_t surf_idx, next_vol, tri_id1, tri_id2;
+    double n1[3], n2[3];
+    bool valid_n1 = false, valid_n2 = false;
+  };
+  auto calc_n = [](const double a[3], const double b[3], const double c[3], double n[3]) -> bool {
+    double e1[3] = {b[0] - a[0], b[1] - a[1], b[2] - a[2]};
+    double e2[3] = {c[0] - a[0], c[1] - a[1], c[2] - a[2]};
+    n[0] = e1[1] * e2[2] - e1[2] * e2[1];
+    n[1] = e1[2] * e2[0] - e1[0] * e2[2];
+    n[2] = e1[0] * e2[1] - e1[1] * e2[0];
+    double l = std::sqrt(n[0] * n[0] + n[1] * n[1] + n[2] * n[2]);
+    if (l <= 1e-18) return false;
+    n[0] /= l; n[1] /= l; n[2] /= l;
+    return true;
+  };
 
-  auto emit_pack = [&](const std::vector<const RawTri*>& list) -> int32_t {
+  struct EdgeVal { int32_t tri_idx; int8_t edge_id; };
+  std::unordered_map<uint64_t, EdgeVal> edge_map;
+  edge_map.reserve(tris.size() * 2);
+  std::vector<uint8_t> used(tris.size(), 0);
+  std::vector<RawQuad> quads;
+  quads.reserve(tris.size() / 2 + 8);
+
+  for (size_t i = 0; i < tris.size(); ++i) {
+    if (used[i]) continue;
+    const RawTri& t = tris[i];
+    bool paired = false;
+    for (int e = 0; e < 3; ++e) {
+      int32_t u = t.v_idx[e], w = t.v_idx[(e + 1) % 3];
+      uint64_t rev = (static_cast<uint64_t>(static_cast<uint32_t>(w)) << 32) | static_cast<uint32_t>(u);
+      auto it = edge_map.find(rev);
+      if (it != edge_map.end()) {
+        int32_t j = it->second.tri_idx;
+        if (!used[j] && tris[j].surf_idx == t.surf_idx && tris[j].next_vol == t.next_vol) {
+          int ej = it->second.edge_id;
+          // T1 = tris[j] = (A=u, B=opp_j, C=w), T2 = tris[i] = (A=u, C=w, D=opp_i)
+          RawQuad rq{};
+          for (int a = 0; a < 3; ++a) {
+            rq.v[0][a] = t.v[e][a];
+            rq.v[1][a] = tris[j].v[(ej + 2) % 3][a];
+            rq.v[2][a] = t.v[(e + 1) % 3][a];
+            rq.v[3][a] = t.v[(e + 2) % 3][a];
+          }
+          rq.surf_idx = t.surf_idx;
+          rq.next_vol = t.next_vol;
+          rq.tri_id1 = tris[j].tri_id;
+          rq.tri_id2 = t.tri_id;
+          rq.valid_n1 = calc_n(rq.v[0], rq.v[1], rq.v[2], rq.n1);
+          rq.valid_n2 = calc_n(rq.v[0], rq.v[2], rq.v[3], rq.n2);
+          quads.push_back(rq);
+          used[i] = used[j] = 1;
+          edge_map.erase(it);
+          paired = true;
+          break;
+        }
+      }
+    }
+    if (!paired) {
+      for (int e = 0; e < 3; ++e) {
+        int32_t u = t.v_idx[e], w = t.v_idx[(e + 1) % 3];
+        uint64_t key = (static_cast<uint64_t>(static_cast<uint32_t>(u)) << 32) | static_cast<uint32_t>(w);
+        edge_map.emplace(key, EdgeVal{static_cast<int32_t>(i), static_cast<int8_t>(e)});
+      }
+    }
+  }
+  for (size_t i = 0; i < tris.size(); ++i) {
+    if (used[i]) continue;
+    const RawTri& t = tris[i];
+    RawQuad rq{};
+    for (int a = 0; a < 3; ++a) {
+      rq.v[0][a] = t.v[0][a]; rq.v[1][a] = t.v[1][a];
+      rq.v[2][a] = t.v[2][a]; rq.v[3][a] = t.v[2][a];
+    }
+    rq.surf_idx = t.surf_idx; rq.next_vol = t.next_vol;
+    rq.tri_id1 = t.tri_id; rq.tri_id2 = -1;
+    rq.valid_n1 = calc_n(rq.v[0], rq.v[1], rq.v[2], rq.n1);
+    quads.push_back(rq);
+  }
+
+  auto emit_qpack = [&](const std::vector<const RawQuad*>& list) -> int32_t {
     int32_t local_idx = static_cast<int32_t>(out.packs.size());
-    TriPack8 pk{};
+    QuadPack8 pk{};
     pk.count = static_cast<int32_t>(list.size());
     for (int i = 0; i < 8; ++i) {
       if (i < pk.count) {
-        const RawTri* t = list[i];
-        for (int vert = 0; vert < 3; ++vert)
+        const RawQuad* q = list[i];
+        for (int vert = 0; vert < 4; ++vert)
           for (int ax = 0; ax < 3; ++ax)
-            pk.v[vert][ax][i] = t->v[vert][ax];
-        pk.surf_idx[i] = t->surf_idx;
-        pk.next_vol[i] = t->next_vol;
-        pk.tri_id[i] = t->tri_id;
+            pk.v[vert][ax][i] = q->v[vert][ax];
+        pk.surf_idx[i] = q->surf_idx;
+        pk.next_vol[i] = q->next_vol;
+        pk.tri_id1[i] = q->tri_id1;
+        pk.tri_id2[i] = q->tri_id2;
       } else {
-        for (int vert = 0; vert < 3; ++vert)
+        for (int vert = 0; vert < 4; ++vert)
           for (int ax = 0; ax < 3; ++ax)
             pk.v[vert][ax][i] = 0.0;
         pk.surf_idx[i] = -1;
         pk.next_vol[i] = -1;
-        pk.tri_id[i] = -1;
+        pk.tri_id1[i] = -1;
+        pk.tri_id2[i] = -1;
       }
     }
     out.packs.push_back(pk);
@@ -917,41 +1217,56 @@ void Engine::build_single_volume(
   };
 
   if (!cfg_.enable_bvh8 || static_cast<int>(tris.size()) <= cfg_.small_vol_tri_threshold) {
-    for (size_t i = 0; i < tris.size(); i += 8) {
-      std::vector<const RawTri*> chunk;
-      for (size_t j = i; j < std::min(tris.size(), i + 8); ++j) chunk.push_back(&tris[j]);
-      emit_pack(chunk);
+    for (size_t i = 0; i < quads.size(); i += 8) {
+      std::vector<const RawQuad*> chunk;
+      for (size_t j = i; j < std::min(quads.size(), i + 8); ++j) chunk.push_back(&quads[j]);
+      emit_qpack(chunk);
     }
     vd.accel_type = VolumeAccelType::SMALL_DIRECT;
   } else {
-    std::vector<TriBuildInfo> infos(tris.size());
-    for (size_t i = 0; i < tris.size(); ++i) {
+    std::vector<TriBuildInfo> infos(quads.size());
+    for (size_t i = 0; i < quads.size(); ++i) {
+      const RawQuad& q = quads[i];
       infos[i].orig_idx = static_cast<int32_t>(i);
-      infos[i].bbox.expand(tris[i].v[0]);
-      infos[i].bbox.expand(tris[i].v[1]);
-      infos[i].bbox.expand(tris[i].v[2]);
+      int nvq = (q.tri_id2 >= 0) ? 4 : 3;
+      for (int k = 0; k < nvq; ++k) infos[i].bbox.expand(q.v[k]);
       for (int a = 0; a < 3; ++a) {
-        infos[i].centroid[a] = (tris[i].v[0][a] + tris[i].v[1][a] + tris[i].v[2][a]) * (1.0 / 3.0);
+        infos[i].centroid[a] = 0.5 * (infos[i].bbox.min[a] + infos[i].bbox.max[a]);
+      }
+      if (q.valid_n1 && (q.tri_id2 < 0 || q.valid_n2)) {
+        double nx = q.n1[0] + (q.tri_id2 >= 0 ? q.n2[0] : 0.0);
+        double ny = q.n1[1] + (q.tri_id2 >= 0 ? q.n2[1] : 0.0);
+        double nz = q.n1[2] + (q.tri_id2 >= 0 ? q.n2[2] : 0.0);
+        double nl = std::sqrt(nx * nx + ny * ny + nz * nz);
+        if (nl > 1e-18) {
+          infos[i].normal[0] = nx / nl;
+          infos[i].normal[1] = ny / nl;
+          infos[i].normal[2] = nz / nl;
+          // Only valid for single-normal cone if both halves agree closely; otherwise conservative disable
+          bool agree = (q.tri_id2 < 0) ||
+                       (q.n1[0] * q.n2[0] + q.n1[1] * q.n2[1] + q.n1[2] * q.n2[2] > 0.995);
+          infos[i].valid_normal = agree;
+        }
       }
     }
 
     std::vector<BinBVHNode> bin_nodes;
-    bin_nodes.reserve(tris.size());
+    bin_nodes.reserve(quads.size());
     int32_t bin_root = build_binary_bvh_recursive(bin_nodes, infos, 0, static_cast<int32_t>(infos.size()));
 
     double aabb_pad = std::max(1e-6 * vd.diag_scale, 1e-9);
     collapse_to_bvh8(
-        bin_nodes, bin_root, out.nodes, aabb_pad,
+        bin_nodes, infos, bin_root, out.nodes, aabb_pad, true,
         [&](int32_t first, int32_t count) -> int32_t {
-          std::vector<const RawTri*> chunk;
+          std::vector<const RawQuad*> chunk;
           chunk.reserve(count);
-          for (int32_t k = 0; k < count; ++k) chunk.push_back(&tris[infos[first + k].orig_idx]);
-          return emit_pack(chunk);
+          for (int32_t k = 0; k < count; ++k) chunk.push_back(&quads[infos[first + k].orig_idx]);
+          return emit_qpack(chunk);
         });
     vd.accel_type = VolumeAccelType::BVH8;
   }
 
-  if (cfg_.enable_convex_fastpath && !vd.is_implicit_complement && !vd.is_graveyard) {
+  if (cfg_.enable_convex_fastpath && !vd.has_analytic && !vd.is_implicit_complement && !vd.is_graveyard) {
     if (try_build_convex(vd, tris, out.plane_packs)) {
       vd.accel_type = VolumeAccelType::CONVEX_PLANES;
     }
@@ -965,51 +1280,73 @@ void Engine::compute_inscribed_primitives(
   double cy = 0.5 * (vd.bbox_min[1] + vd.bbox_max[1]);
   double cz = 0.5 * (vd.bbox_min[2] + vd.bbox_max[2]);
   double center[3] = {cx, cy, cz};
-
+  const double safety = 1e-6 * vd.diag_scale + 1e-9;
   static constexpr double dir0[3] = {0.5773502691896257, 0.5773502691896257, 0.5773502691896257};
-  if (find_volume_ray(center, dir0) != vd.vol_idx) return;
 
-  double d2_global = closest_dist2_global(center);
-  double r_in = std::sqrt(d2_global) - (1e-6 * vd.diag_scale + 1e-9);
-  if (r_in > 0.05 * vd.diag_scale) {
-    vd.has_inscribed_sphere = true;
-    vd.ins_center[0] = cx; vd.ins_center[1] = cy; vd.ins_center[2] = cz;
-    vd.ins_radius = r_in;
+  // 1. Exact Inscribed Solid Sphere
+  {
+    double min_r_all = INF_D;
+    for (const auto& t : tris) {
+      double dmin = std::sqrt(point_tri_dist2(center, t.v[0], t.v[1], t.v[2]));
+      if (dmin < min_r_all) min_r_all = dmin;
+    }
+
+    if (min_r_all - safety > 0.05 * vd.diag_scale && find_volume_ray(center, dir0) == vd.vol_idx) {
+      vd.has_inscribed_sphere = true;
+      vd.ins_center[0] = cx; vd.ins_center[1] = cy; vd.ins_center[2] = cz;
+      vd.ins_radius = min_r_all - safety;
+    }
   }
 
-  double ex = vd.bbox_max[0] - vd.bbox_min[0];
-  double ey = vd.bbox_max[1] - vd.bbox_min[1];
-  double ez = vd.bbox_max[2] - vd.bbox_min[2];
-  if (ez > 1.5 * std::max(ex, ey) && vd.accel_type == VolumeAccelType::CONVEX_PLANES) {
-    double r_min = INF_D;
-    double zmin = vd.bbox_min[2];
-    double zmax = vd.bbox_max[2];
-    for (const auto& t : tris) {
-      double e1x = t.v[1][0] - t.v[0][0], e1y = t.v[1][1] - t.v[0][1], e1z = t.v[1][2] - t.v[0][2];
-      double e2x = t.v[2][0] - t.v[0][0], e2y = t.v[2][1] - t.v[0][1], e2z = t.v[2][2] - t.v[0][2];
-      double nx = e1y * e2z - e1z * e2y;
-      double ny = e1z * e2x - e1x * e2z;
-      double nz = e1x * e2y - e1y * e2x;
-      double len = std::sqrt(nx * nx + ny * ny + nz * nz);
-      if (len <= 0.0) continue;
-      nx /= len; ny /= len; nz /= len;
-      if (std::abs(nz) > 0.999) {
-        double z_plane = (t.v[0][2] + t.v[1][2] + t.v[2][2]) / 3.0;
-        if (nz < 0.0) zmin = std::max(zmin, z_plane);
-        else zmax = std::min(zmax, z_plane);
-      } else {
-        double d_plane = nx * t.v[0][0] + ny * t.v[0][1] + nz * t.v[0][2];
-        double dist_bot = d_plane - (nx * cx + ny * cy + nz * vd.bbox_min[2]);
-        double dist_top = d_plane - (nx * cx + ny * cy + nz * vd.bbox_max[2]);
-        r_min = std::min({r_min, dist_bot, dist_top});
+  // 2. Exact Inscribed Solid Z-Cylinder
+  {
+    double ex = vd.bbox_max[0] - vd.bbox_min[0];
+    double ey = vd.bbox_max[1] - vd.bbox_min[1];
+    double ez = vd.bbox_max[2] - vd.bbox_min[2];
+    if (ez > 0.5 * std::max(ex, ey)) {
+      double zmin_safe = vd.bbox_min[2];
+      double zmax_safe = vd.bbox_max[2];
+      double min_r_xy = INF_D;
+      bool has_cap_intrusion = false;
+
+      for (const auto& t : tris) {
+        double e1x = t.v[1][0] - t.v[0][0], e1y = t.v[1][1] - t.v[0][1], e1z = t.v[1][2] - t.v[0][2];
+        double e2x = t.v[2][0] - t.v[0][0], e2y = t.v[2][1] - t.v[0][1], e2z = t.v[2][2] - t.v[0][2];
+        double nx = e1y * e2z - e1z * e2y;
+        double ny = e1z * e2x - e1x * e2z;
+        double nz = e1x * e2y - e1y * e2x;
+        double len = std::sqrt(nx * nx + ny * ny + nz * nz);
+        if (len <= 1e-18) continue;
+        nz /= len;
+
+        double tz_min = std::min({t.v[0][2], t.v[1][2], t.v[2][2]});
+        double tz_max = std::max({t.v[0][2], t.v[1][2], t.v[2][2]});
+
+        if (std::abs(nz) > 0.999) {
+          if (tz_max < cz) zmin_safe = std::max(zmin_safe, tz_max);
+          else if (tz_min > cz) zmax_safe = std::min(zmax_safe, tz_min);
+          else has_cap_intrusion = true;
+        } else {
+          double rmin = std::sqrt(point_tri_dist2_2d(
+              cx, cy, t.v[0][0], t.v[0][1], t.v[1][0], t.v[1][1], t.v[2][0], t.v[2][1]));
+          if (rmin < min_r_xy) min_r_xy = rmin;
+        }
       }
-    }
-    double r_safe = r_min - (1e-6 * vd.diag_scale + 1e-9);
-    if (r_safe > 0.0 && zmax > zmin) {
-      vd.has_inscribed_cyl = true;
-      vd.cyl_cx = cx; vd.cyl_cy = cy; vd.cyl_r_in = r_safe;
-      vd.cyl_zmin = zmin + (1e-6 * vd.diag_scale + 1e-9);
-      vd.cyl_zmax = zmax - (1e-6 * vd.diag_scale + 1e-9);
+
+      zmin_safe += safety;
+      zmax_safe -= safety;
+      if (!has_cap_intrusion && zmax_safe > zmin_safe && min_r_xy < INF_D) {
+        if (min_r_xy - safety > 0.02 * std::min(ex, ey)) {
+          double probe[3] = {cx, cy, 0.5 * (zmin_safe + zmax_safe)};
+          if (find_volume_ray(probe, dir0) == vd.vol_idx) {
+            vd.has_inscribed_cyl = true;
+            vd.cyl_cx = cx; vd.cyl_cy = cy;
+            vd.cyl_r_in = min_r_xy - safety;
+            vd.cyl_zmin = zmin_safe;
+            vd.cyl_zmax = zmax_safe;
+          }
+        }
+      }
     }
   }
 }
@@ -1112,7 +1449,7 @@ void Engine::build_global_bvh8(const std::vector<RawTri>& global_tris) {
 
   double aabb_pad = std::max(1e-6 * gbbox.diag(), 1e-9);
   collapse_to_bvh8(
-      bin_nodes, bin_root, global_nodes_, aabb_pad,
+      bin_nodes, infos, bin_root, global_nodes_, aabb_pad, false,
       [&](int32_t first, int32_t count) -> int32_t {
         int32_t pack_idx = static_cast<int32_t>(global_packs_.size());
         GlobalTriPack8 pk{};
@@ -1140,9 +1477,12 @@ void Engine::build_global_bvh8(const std::vector<RawTri>& global_tris) {
 }
 
 double Engine::closest_dist2_global(const double pt[3], int32_t* nearest_tri_id) const {
-  if (global_nodes_.empty()) return INF_D;
-  double best_d2 = INF_D;
+  double best_d2 = asd_.closest_dist2_global(pt);
   int32_t best_tid = -1;
+  if (global_nodes_.empty()) {
+    if (nearest_tri_id) *nearest_tri_id = best_tid;
+    return best_d2;
+  }
   const float px = static_cast<float>(pt[0]);
   const float py = static_cast<float>(pt[1]);
   const float pz = static_cast<float>(pt[2]);
@@ -1209,7 +1549,7 @@ void Engine::build_csdf_grid() {
   AABB64 core_bbox;
   bool any_core = false;
   for (const auto& vd : volumes_) {
-    if (vd.num_tris == 0 || vd.is_implicit_complement || vd.is_graveyard) continue;
+    if ((vd.num_tris == 0 && !vd.has_analytic) || vd.is_implicit_complement || vd.is_graveyard) continue;
     core_bbox.expand(vd.bbox_min);
     core_bbox.expand(vd.bbox_max);
     any_core = true;
@@ -1260,6 +1600,12 @@ void Engine::build_csdf_grid() {
           float safe_f = std::nextafter(static_cast<float>(d), 0.0f);
           csdf_voxels_[idx] = {safe_f, vol};
           if (vol >= 0) interior_count++;
+        } else if (d > 0.0) {
+          // Sub-voxel boundary recovery: voxel center is strictly inside `vol` with exact ball radius `d`!
+          // Encoded as -(vol + 2) so whole-voxel find_volume ignores it, while CSDF-March uses it!
+          int32_t vol = find_volume_ray(pt, dir0);
+          float safe_f = std::nextafter(static_cast<float>(d), 0.0f);
+          csdf_voxels_[idx] = {safe_f, (vol >= 0) ? -(vol + 2) : -1};
         } else {
           csdf_voxels_[idx] = {0.0f, -1};
         }
@@ -1268,7 +1614,7 @@ void Engine::build_csdf_grid() {
   }
 
   csdf_enabled_ = (interior_count > 0);
-  // Enable CSDF lookup per-volume ONLY for volumes that actually have meaningful interior coverage!
+  // Enable fast 3-ns CSDF lookup only for volumes with meaningful interior coverage
   if (csdf_enabled_) {
     std::vector<int32_t> vol_interior_cnt(volumes_.size(), 0);
     for (const auto& v : csdf_voxels_) {
@@ -1277,8 +1623,8 @@ void Engine::build_csdf_grid() {
       }
     }
     for (size_t i = 0; i < volumes_.size(); ++i) {
-      // Require meaningful interior volume so tiny thin cladding/skins skip the 2MB CSDF lookup!
-      volumes_[i].use_csdf = (vol_interior_cnt[i] >= 64);
+      bool simple_ana = (volumes_[i].num_tris == 0 && asd_.volume_is_simple_analytic(static_cast<int32_t>(i)));
+      volumes_[i].use_csdf = (!simple_ana && vol_interior_cnt[i] >= 64);
     }
   }
   stats_.csdf_nx = csdf_nx_; stats_.csdf_ny = csdf_ny_; stats_.csdf_nz = csdf_nz_;
@@ -1385,30 +1731,33 @@ RayHit Engine::ray_fire_convex(
 
 RayHit Engine::ray_fire_bvh8(
     const VolumeData& vd, const double org[3], const double dir[3],
-    double max_dist, int32_t exclude_tri_id, int ray_orientation) const {
+    double max_dist, int32_t exclude_tri_id, int ray_orientation,
+    double t_min_safe) const {
   RayHit best;
   best.dist = max_dist;
   if (vd.num_tris == 0) return best;
 
   RayPrecomp ray;
   ray.init(org, dir);
+  const bool cull_bf = (ray_orientation == 1);
+  const float t_min_f = (t_min_safe > 0.0) ? static_cast<float>(t_min_safe * 0.99999) : -1e-4f;
   float t_best_f = (max_dist < INF_D) ? std::nextafter(static_cast<float>(max_dist), INF_F) : INF_F;
   double dummy_det = 0.0;
 
   if (vd.node_count == 0) {
     for (int32_t p = 0; p < vd.pack_count; ++p) {
-      const TriPack8& pk = vol_packs_[vd.pack_offset + p];
+      const QuadPack8& pk = vol_packs_[vd.pack_offset + p];
       if (ray_orientation == 1)
-        intersect_tripack8_exiting(pk, ray, exclude_tri_id, cfg_.neg_hit_tol, best, t_best_f);
+        intersect_quadpack8_exiting(pk, ray, exclude_tri_id, cfg_.neg_hit_tol, best, t_best_f);
       else
-        intersect_tripack8_general(pk, ray, exclude_tri_id, ray_orientation, cfg_.neg_hit_tol, best, dummy_det, t_best_f);
+        intersect_quadpack8_general(pk, ray, exclude_tri_id, ray_orientation, cfg_.neg_hit_tol, best, dummy_det, t_best_f);
     }
     if (best.surf_idx < 0) best.dist = INF_D;
     return best;
   }
 
   const BVH8Node* nodes = &vol_nodes_[vd.node_offset];
-  const TriPack8* packs = &vol_packs_[vd.pack_offset];
+  const QuadPack8* packs = &vol_packs_[vd.pack_offset];
   int32_t stack_node[64];
   float stack_dist[64];
   int sp = 0, cur = 0;
@@ -1416,7 +1765,7 @@ RayHit Engine::ray_fire_bvh8(
   while (true) {
     const BVH8Node& node = nodes[cur];
     alignas(32) float tnear[8];
-    uint32_t mask = intersect_bvh8_node(node, ray, t_best_f, tnear);
+    uint32_t mask = intersect_bvh8_node(node, ray, t_min_f, t_best_f, cull_bf, tnear);
 
     if (mask != 0) {
       uint32_t m1 = mask & (mask - 1);
@@ -1425,11 +1774,11 @@ RayHit Engine::ray_fire_bvh8(
         int32_t ch = node.child[k];
         if (ch >= 0) { cur = ch; continue; }
         else if (ch != EMPTY_CHILD) {
-          const TriPack8& pk = packs[-(ch + 1)];
+          const QuadPack8& pk = packs[-(ch + 1)];
           if (ray_orientation == 1)
-            intersect_tripack8_exiting(pk, ray, exclude_tri_id, cfg_.neg_hit_tol, best, t_best_f);
+            intersect_quadpack8_exiting(pk, ray, exclude_tri_id, cfg_.neg_hit_tol, best, t_best_f);
           else
-            intersect_tripack8_general(pk, ray, exclude_tri_id, ray_orientation, cfg_.neg_hit_tol, best, dummy_det, t_best_f);
+            intersect_quadpack8_general(pk, ray, exclude_tri_id, ray_orientation, cfg_.neg_hit_tol, best, dummy_det, t_best_f);
         }
       } else if ((m1 & (m1 - 1)) == 0) {
         int k0 = __builtin_ctz(mask);
@@ -1440,19 +1789,19 @@ RayHit Engine::ray_fire_bvh8(
         float d1 = tnear[k1];
         if (c0 < 0) {
           if (c0 != EMPTY_CHILD) {
-            const TriPack8& pk = packs[-(c0 + 1)];
+            const QuadPack8& pk = packs[-(c0 + 1)];
             if (ray_orientation == 1)
-              intersect_tripack8_exiting(pk, ray, exclude_tri_id, cfg_.neg_hit_tol, best, t_best_f);
+              intersect_quadpack8_exiting(pk, ray, exclude_tri_id, cfg_.neg_hit_tol, best, t_best_f);
             else
-              intersect_tripack8_general(pk, ray, exclude_tri_id, ray_orientation, cfg_.neg_hit_tol, best, dummy_det, t_best_f);
+              intersect_quadpack8_general(pk, ray, exclude_tri_id, ray_orientation, cfg_.neg_hit_tol, best, dummy_det, t_best_f);
           }
           if (d1 <= t_best_f && c1 != EMPTY_CHILD) {
             if (c1 >= 0) { cur = c1; continue; }
-            const TriPack8& pk = packs[-(c1 + 1)];
+            const QuadPack8& pk = packs[-(c1 + 1)];
             if (ray_orientation == 1)
-              intersect_tripack8_exiting(pk, ray, exclude_tri_id, cfg_.neg_hit_tol, best, t_best_f);
+              intersect_quadpack8_exiting(pk, ray, exclude_tri_id, cfg_.neg_hit_tol, best, t_best_f);
             else
-              intersect_tripack8_general(pk, ray, exclude_tri_id, ray_orientation, cfg_.neg_hit_tol, best, dummy_det, t_best_f);
+              intersect_quadpack8_general(pk, ray, exclude_tri_id, ray_orientation, cfg_.neg_hit_tol, best, dummy_det, t_best_f);
           }
         } else {
           if (c1 != EMPTY_CHILD && sp < 64) {
@@ -1479,11 +1828,11 @@ RayHit Engine::ray_fire_bvh8(
           if (hit_tn[i] > t_best_f) continue;
           int32_t ch = hit_ch[i];
           if (ch < 0 && next_node < 0) {
-            const TriPack8& pk = packs[-(ch + 1)];
+            const QuadPack8& pk = packs[-(ch + 1)];
             if (ray_orientation == 1)
-              intersect_tripack8_exiting(pk, ray, exclude_tri_id, cfg_.neg_hit_tol, best, t_best_f);
+              intersect_quadpack8_exiting(pk, ray, exclude_tri_id, cfg_.neg_hit_tol, best, t_best_f);
             else
-              intersect_tripack8_general(pk, ray, exclude_tri_id, ray_orientation, cfg_.neg_hit_tol, best, dummy_det, t_best_f);
+              intersect_quadpack8_general(pk, ray, exclude_tri_id, ray_orientation, cfg_.neg_hit_tol, best, dummy_det, t_best_f);
           } else if (ch >= 0 && next_node < 0) {
             next_node = ch;
           } else if (sp < 64) {
@@ -1500,11 +1849,11 @@ RayHit Engine::ray_fire_bvh8(
       if (stack_dist[sp] > t_best_f) continue;
       int32_t ch = stack_node[sp];
       if (ch < 0) {
-        const TriPack8& pk = packs[-(ch + 1)];
+        const QuadPack8& pk = packs[-(ch + 1)];
         if (ray_orientation == 1)
-          intersect_tripack8_exiting(pk, ray, exclude_tri_id, cfg_.neg_hit_tol, best, t_best_f);
+          intersect_quadpack8_exiting(pk, ray, exclude_tri_id, cfg_.neg_hit_tol, best, t_best_f);
         else
-          intersect_tripack8_general(pk, ray, exclude_tri_id, ray_orientation, cfg_.neg_hit_tol, best, dummy_det, t_best_f);
+          intersect_quadpack8_general(pk, ray, exclude_tri_id, ray_orientation, cfg_.neg_hit_tol, best, dummy_det, t_best_f);
       } else { cur = ch; popped = true; break; }
     }
     if (!popped) break;
@@ -1517,16 +1866,36 @@ RayHit Engine::ray_fire_bvh8(
 RayHit Engine::ray_fire(
     int32_t vol_idx, const double org[3], const double dir[3],
     double max_dist, int32_t exclude_tri_id, int ray_orientation) const {
-  if (max_dist < INF_D && ray_orientation == 1 && can_short_circuit(vol_idx, org, max_dist)) {
+  const VolumeData& vd = volumes_[vol_idx];
+
+  // Fast 3-ns zero-sqrt collision short-circuit (for bounded rays inside interior)
+  if (max_dist < INF_D && ray_orientation == 1 && cfg_.enable_csdf &&
+      can_short_circuit(vol_idx, org, max_dist)) {
     RayHit res;
     res.short_circuited = true;
     return res;
   }
-  const VolumeData& vd = volumes_[vol_idx];
-  if (vd.accel_type == VolumeAccelType::CONVEX_PLANES) {
-    return ray_fire_convex(vd, org, dir, max_dist, exclude_tri_id, ray_orientation);
+
+  RayHit best;
+  best.dist = max_dist;
+
+  // Pillar 5: L1-Resident Distilled Analytic Surfaces (Spheres, Cylinders, Conic-Frustum Revolutions)
+  if (vd.has_analytic) {
+    asd_.ray_fire_volume(vol_idx, org, dir, exclude_tri_id, ray_orientation, best, nullptr);
   }
-  return ray_fire_bvh8(vd, org, dir, max_dist, exclude_tri_id, ray_orientation);
+
+  // Remaining freeform / planar surfaces (CONVEX_PLANES or QuadPack8 + NC-BVH8)
+  if (vd.num_tris > 0) {
+    RayHit mesh_hit = (vd.accel_type == VolumeAccelType::CONVEX_PLANES)
+        ? ray_fire_convex(vd, org, dir, best.dist, exclude_tri_id, ray_orientation)
+        : ray_fire_bvh8(vd, org, dir, best.dist, exclude_tri_id, ray_orientation, 0.0);
+    if (mesh_hit.surf_idx >= 0 && mesh_hit.dist < best.dist) {
+      best = mesh_hit;
+    }
+  }
+
+  if (best.surf_idx < 0) best.dist = INF_D;
+  return best;
 }
 
 int Engine::point_in_volume_convex(const VolumeData& vd, const double xyz[3]) const {
@@ -1561,14 +1930,14 @@ int Engine::point_in_volume(
     }
   }
 
-  if (vd.num_tris == 0) return 0;
+  if (vd.num_tris == 0 && !vd.has_analytic) return 0;
   if (!vd.is_implicit_complement) {
     if (xyz[0] < vd.bbox_min[0] || xyz[0] > vd.bbox_max[0] ||
         xyz[1] < vd.bbox_min[1] || xyz[1] > vd.bbox_max[1] ||
         xyz[2] < vd.bbox_min[2] || xyz[2] > vd.bbox_max[2]) {
       return 0;
     }
-    if (vd.accel_type == VolumeAccelType::CONVEX_PLANES) {
+    if (vd.accel_type == VolumeAccelType::CONVEX_PLANES && !vd.has_analytic) {
       return point_in_volume_convex(vd, xyz);
     }
   }
@@ -1577,76 +1946,90 @@ int Engine::point_in_volume(
   if (uvw) { dir[0] = uvw[0]; dir[1] = uvw[1]; dir[2] = uvw[2]; }
 
   RayHit best;
-  RayPrecomp ray;
-  ray.init(xyz, dir);
-  float t_best_f = INF_F;
   double hit_det = 0.0;
 
-  if (vd.node_count == 0) {
-    for (int32_t p = 0; p < vd.pack_count; ++p) {
-      intersect_tripack8_general(vol_packs_[vd.pack_offset + p], ray, -1, 0, 0.0, best, hit_det, t_best_f);
-    }
-  } else {
-    const BVH8Node* nodes = &vol_nodes_[vd.node_offset];
-    const TriPack8* packs = &vol_packs_[vd.pack_offset];
-    int32_t stack_node[64]; float stack_dist[64]; int sp = 0, cur = 0;
-    while (true) {
-      const BVH8Node& node = nodes[cur];
-      alignas(32) float tnear[8];
-      uint32_t mask = intersect_bvh8_node(node, ray, t_best_f, tnear);
-      int32_t next_node = -1;
-      if (mask) {
-        int32_t hit_ch[8]; float hit_tn[8]; int n = 0;
-        while (mask) {
-          int k = __builtin_ctz(mask); mask &= (mask - 1);
-          int32_t ch = node.child[k];
-          if (ch == EMPTY_CHILD) continue;
-          hit_ch[n] = ch; hit_tn[n] = tnear[k]; ++n;
-        }
-        for (int i = 1; i < n; ++i) {
-          int32_t kc = hit_ch[i]; float kt = hit_tn[i]; int j = i - 1;
-          while (j >= 0 && hit_tn[j] < kt) { hit_ch[j + 1] = hit_ch[j]; hit_tn[j + 1] = hit_tn[j]; --j; }
-          hit_ch[j + 1] = kc; hit_tn[j + 1] = kt;
-        }
-        for (int i = n - 1; i >= 0; --i) {
-          if (hit_tn[i] > t_best_f) continue;
-          int32_t ch = hit_ch[i];
-          if (ch < 0 && next_node < 0)
-            intersect_tripack8_general(packs[-(ch + 1)], ray, -1, 0, 0.0, best, hit_det, t_best_f);
-          else if (ch >= 0 && next_node < 0) next_node = ch;
-          else if (sp < 64) { stack_node[sp] = ch; stack_dist[sp] = hit_tn[i]; ++sp; }
-        }
+  if (vd.has_analytic) {
+    asd_.ray_fire_volume(vol_idx, xyz, dir, -1, 0, best, &hit_det);
+  }
+
+  if (vd.num_tris > 0) {
+    RayPrecomp ray;
+    ray.init(xyz, dir);
+    float t_best_f = (best.dist < INF_D) ? std::nextafter(static_cast<float>(best.dist), INF_F) : INF_F;
+
+    if (vd.node_count == 0) {
+      for (int32_t p = 0; p < vd.pack_count; ++p) {
+        intersect_quadpack8_general(vol_packs_[vd.pack_offset + p], ray, -1, 0, 0.0, best, hit_det, t_best_f);
       }
-      if (next_node >= 0) { cur = next_node; continue; }
-      bool popped = false;
-      while (sp > 0) {
-        --sp;
-        if (stack_dist[sp] > t_best_f) continue;
-        int32_t ch = stack_node[sp];
-        if (ch < 0) intersect_tripack8_general(packs[-(ch + 1)], ray, -1, 0, 0.0, best, hit_det, t_best_f);
-        else { cur = ch; popped = true; break; }
+    } else {
+      const BVH8Node* nodes = &vol_nodes_[vd.node_offset];
+      const QuadPack8* packs = &vol_packs_[vd.pack_offset];
+      int32_t stack_node[64]; float stack_dist[64]; int sp = 0, cur = 0;
+      while (true) {
+        const BVH8Node& node = nodes[cur];
+        alignas(32) float tnear[8];
+        uint32_t mask = intersect_bvh8_node(node, ray, -1e-4f, t_best_f, false, tnear);
+        int32_t next_node = -1;
+        if (mask) {
+          int32_t hit_ch[8]; float hit_tn[8]; int n = 0;
+          while (mask) {
+            int k = __builtin_ctz(mask); mask &= (mask - 1);
+            int32_t ch = node.child[k];
+            if (ch == EMPTY_CHILD) continue;
+            hit_ch[n] = ch; hit_tn[n] = tnear[k]; ++n;
+          }
+          for (int i = 1; i < n; ++i) {
+            int32_t kc = hit_ch[i]; float kt = hit_tn[i]; int j = i - 1;
+            while (j >= 0 && hit_tn[j] < kt) { hit_ch[j + 1] = hit_ch[j]; hit_tn[j + 1] = hit_tn[j]; --j; }
+            hit_ch[j + 1] = kc; hit_tn[j + 1] = kt;
+          }
+          for (int i = n - 1; i >= 0; --i) {
+            if (hit_tn[i] > t_best_f) continue;
+            int32_t ch = hit_ch[i];
+            if (ch < 0 && next_node < 0)
+              intersect_quadpack8_general(packs[-(ch + 1)], ray, -1, 0, 0.0, best, hit_det, t_best_f);
+            else if (ch >= 0 && next_node < 0) next_node = ch;
+            else if (sp < 64) { stack_node[sp] = ch; stack_dist[sp] = hit_tn[i]; ++sp; }
+          }
+        }
+        if (next_node >= 0) { cur = next_node; continue; }
+        bool popped = false;
+        while (sp > 0) {
+          --sp;
+          if (stack_dist[sp] > t_best_f) continue;
+          int32_t ch = stack_node[sp];
+          if (ch < 0) intersect_quadpack8_general(packs[-(ch + 1)], ray, -1, 0, 0.0, best, hit_det, t_best_f);
+          else { cur = ch; popped = true; break; }
+        }
+        if (!popped) break;
       }
-      if (!popped) break;
     }
   }
   return (best.surf_idx >= 0 && hit_det > 0.0) ? 1 : 0;
 }
 
 int32_t Engine::find_volume_ray(const double xyz[3], const double dir[3]) const {
-  if (global_nodes_.empty()) return implicit_complement_idx_;
+  double best_dist = INF_D;
+  int32_t best_vol = -1;
+
+  if (!asd_.empty()) {
+    asd_.ray_fire_global(xyz, dir, best_dist, best_vol);
+  }
+
+  if (global_nodes_.empty()) {
+    return (best_vol >= 0) ? best_vol : implicit_complement_idx_;
+  }
 
   RayPrecomp ray;
   ray.init(xyz, dir);
-  double best_dist = INF_D;
-  int32_t best_vol = -1;
-  float t_best_f = INF_F;
+  float t_best_f = (best_dist < INF_D) ? std::nextafter(static_cast<float>(best_dist), INF_F) : INF_F;
 
   int32_t stack_node[64]; float stack_dist[64]; int sp = 0, cur = 0;
 
   while (true) {
     const BVH8Node& node = global_nodes_[cur];
     alignas(32) float tnear[8];
-    uint32_t mask = intersect_bvh8_node(node, ray, t_best_f, tnear);
+    uint32_t mask = intersect_bvh8_node(node, ray, -1e-4f, t_best_f, false, tnear);
     int32_t next_node = -1;
     if (mask) {
       int32_t hit_ch[8]; float hit_tn[8]; int n = 0;
@@ -1709,6 +2092,9 @@ int32_t Engine::find_volume(const double xyz[3], const double* uvw) const {
 
 void Engine::get_normal(
     int32_t surf_idx, const double xyz[3], double normal_out[3], int32_t last_tri_id) const {
+  if (asd_.get_normal(surf_idx, xyz, normal_out, last_tri_id)) {
+    return;
+  }
   if (last_tri_id >= 0 && last_tri_id < static_cast<int32_t>(tri_normals_.size()) &&
       tri_normals_[last_tri_id].surf_idx == surf_idx) {
     const auto& tn = tri_normals_[last_tri_id];
@@ -1727,6 +2113,9 @@ void Engine::get_normal(
 
 double Engine::ray_fire_surface(
     int32_t surf_idx, const double org[3], const double dir[3]) const {
+  if (asd_.is_distilled(surf_idx)) {
+    return asd_.ray_fire_surface(surf_idx, org, dir);
+  }
   const auto& sd = surfaces_[surf_idx];
   int32_t parent_v = (sd.fwd_vol_idx >= 0) ? sd.fwd_vol_idx : sd.bwd_vol_idx;
   if (parent_v < 0) return INF_D;
@@ -1735,8 +2124,15 @@ double Engine::ray_fire_surface(
   ray.init(org, dir);
   double best_dist = INF_D;
   const int kx = ray.kx, ky = ray.ky, kz = ray.kz;
+  auto check_t = [&](double U, double V, double W, double z0, double z1, double z2) {
+    if (!((U >= 0.0 && V >= 0.0 && W >= 0.0) || (U <= 0.0 && V <= 0.0 && W <= 0.0))) return;
+    double det = U + V + W;
+    if (det == 0.0) return;
+    double t = ((U * z0 + V * z1 + W * z2) * ray.sz) / det;
+    if (t >= 0.0 && t < best_dist) best_dist = t;
+  };
   for (int32_t p = 0; p < vd.pack_count; ++p) {
-    const TriPack8& pk = vol_packs_[vd.pack_offset + p];
+    const QuadPack8& pk = vol_packs_[vd.pack_offset + p];
     for (int i = 0; i < pk.count; ++i) {
       if (pk.surf_idx[i] != surf_idx) continue;
       double az = pk.v[0][kz][i] - ray.oz_p;
@@ -1748,14 +2144,14 @@ double Engine::ray_fire_surface(
       double cz = pk.v[2][kz][i] - ray.oz_p;
       double cx = std::fma(-ray.sx, cz, pk.v[2][kx][i] - ray.ox_p);
       double cy = std::fma(-ray.sy, cz, pk.v[2][ky][i] - ray.oy_p);
-      double U = (bx * cy) - (by * cx);
-      double V = (cx * ay) - (cy * ax);
-      double W = (ax * by) - (ay * bx);
-      if (!((U >= 0.0 && V >= 0.0 && W >= 0.0) || (U <= 0.0 && V <= 0.0 && W <= 0.0))) continue;
-      double det = U + V + W;
-      if (det == 0.0) continue;
-      double t = ((U * az + V * bz + W * cz) * ray.sz) / det;
-      if (t >= 0.0 && t < best_dist) best_dist = t;
+      double E_ca = (cx * ay) - (cy * ax);
+      check_t((bx * cy) - (by * cx), E_ca, (ax * by) - (ay * bx), az, bz, cz);
+      if (pk.tri_id2[i] >= 0) {
+        double dz = pk.v[3][kz][i] - ray.oz_p;
+        double dx = std::fma(-ray.sx, dz, pk.v[3][kx][i] - ray.ox_p);
+        double dy = std::fma(-ray.sy, dz, pk.v[3][ky][i] - ray.oy_p);
+        check_t((cx * dy) - (cy * dx), (dx * ay) - (dy * ax), -E_ca, az, cz, dz);
+      }
     }
   }
   return best_dist;
@@ -1811,25 +2207,47 @@ int32_t Engine::resolve_next_volume(
 double Engine::measure_volume(int32_t vol_idx) const {
   if (vol_idx < 0 || vol_idx >= num_volumes()) return 0.0;
   const VolumeData& vd = volumes_[vol_idx];
-  if (vd.is_implicit_complement || vd.num_tris == 0) return 0.0;
-  double sum6 = 0.0;
-  for (int32_t p = 0; p < vd.pack_count; ++p) {
-    const TriPack8& pk = vol_packs_[vd.pack_offset + p];
-    for (int i = 0; i < pk.count; ++i) {
-      double ax = pk.v[0][0][i], ay = pk.v[0][1][i], az = pk.v[0][2][i];
-      double bx = pk.v[1][0][i] - ax, by = pk.v[1][1][i] - ay, bz = pk.v[1][2][i] - az;
-      double cx = pk.v[2][0][i] - ax, cy = pk.v[2][1][i] - ay, cz = pk.v[2][2][i] - az;
-      double cross_x = by * cz - bz * cy;
-      double cross_y = bz * cx - bx * cz;
-      double cross_z = bx * cy - by * cx;
-      sum6 += ax * cross_x + ay * cross_y + az * cross_z;
+  if (vd.is_implicit_complement || (vd.num_tris == 0 && !vd.has_analytic)) return 0.0;
+  double vol = 0.0;
+  if (vd.has_analytic) {
+    for (const auto& sd : surfaces_) {
+      if (!asd_.is_distilled(sd.surf_idx)) continue;
+      if (sd.fwd_vol_idx == vol_idx) vol += asd_.analytic_signed_volume(sd.surf_idx);
+      else if (sd.bwd_vol_idx == vol_idx) vol -= asd_.analytic_signed_volume(sd.surf_idx);
     }
   }
-  return sum6 / 6.0;
+  double sum6 = 0.0;
+  auto add_tri = [&](double ax, double ay, double az,
+                     double bx, double by, double bz,
+                     double cx, double cy, double cz) {
+    double e1x = bx - ax, e1y = by - ay, e1z = bz - az;
+    double e2x = cx - ax, e2y = cy - ay, e2z = cz - az;
+    double crx = e1y * e2z - e1z * e2y;
+    double cry = e1z * e2x - e1x * e2z;
+    double crz = e1x * e2y - e1y * e2x;
+    sum6 += ax * crx + ay * cry + az * crz;
+  };
+  for (int32_t p = 0; p < vd.pack_count; ++p) {
+    const QuadPack8& pk = vol_packs_[vd.pack_offset + p];
+    for (int i = 0; i < pk.count; ++i) {
+      add_tri(pk.v[0][0][i], pk.v[0][1][i], pk.v[0][2][i],
+              pk.v[1][0][i], pk.v[1][1][i], pk.v[1][2][i],
+              pk.v[2][0][i], pk.v[2][1][i], pk.v[2][2][i]);
+      if (pk.tri_id2[i] >= 0) {
+        add_tri(pk.v[0][0][i], pk.v[0][1][i], pk.v[0][2][i],
+                pk.v[2][0][i], pk.v[2][1][i], pk.v[2][2][i],
+                pk.v[3][0][i], pk.v[3][1][i], pk.v[3][2][i]);
+      }
+    }
+  }
+  return vol + sum6 / 6.0;
 }
 
 double Engine::measure_area(int32_t surf_idx) const {
   if (surf_idx < 0 || surf_idx >= num_surfaces()) return 0.0;
+  if (asd_.is_distilled(surf_idx)) {
+    return asd_.analytic_area(surf_idx);
+  }
   double sum2 = 0.0;
   for (const auto& pk : global_packs_) {
     for (int i = 0; i < pk.count; ++i) {

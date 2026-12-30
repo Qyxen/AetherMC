@@ -24,9 +24,10 @@ class Config:
     enable_convex_fastpath: bool = True
     enable_bvh8: bool = True
     csdf_target_res: int = 64
-    max_convex_planes: int = 24
+    max_convex_planes: int = 48
     small_vol_tri_threshold: int = 16
     neg_hit_tol: float = 1e-11
+    enable_analytic_surfaces: bool = True
 
     def to_c(self) -> CConfig:
         return CConfig(
@@ -37,6 +38,7 @@ class Config:
             max_convex_planes=int(self.max_convex_planes),
             small_vol_tri_threshold=int(self.small_vol_tri_threshold),
             neg_hit_tol=float(self.neg_hit_tol),
+            enable_analytic_surfaces=int(self.enable_analytic_surfaces),
         )
 
 

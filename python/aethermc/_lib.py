@@ -16,6 +16,7 @@ class CConfig(ctypes.Structure):
         ("max_convex_planes", ctypes.c_int32),
         ("small_vol_tri_threshold", ctypes.c_int32),
         ("neg_hit_tol", ctypes.c_double),
+        ("enable_analytic_surfaces", ctypes.c_int32),
     ]
 
 

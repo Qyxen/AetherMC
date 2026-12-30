@@ -1,6 +1,8 @@
 #ifndef AETHERMC_HPP
 #define AETHERMC_HPP
 
+#include "aethermc/asd.hpp"
+
 #include <array>
 #include <cmath>
 #include <cstdint>
@@ -14,13 +16,14 @@ namespace aethermc {
 // Configuration & Ablation Controls
 // =============================================================================
 struct Config {
-  bool enable_csdf = true;             // Pillar 2: Anisotropic CSDF + Inscribed Safe-Sphere/Cyl
-  bool enable_convex_fastpath = true;  // Pillar 3: Exact AVX-512 convex polytope solver
-  bool enable_bvh8 = true;             // Pillar 4: 8-wide BVH + Pure AVX-512 FP64 Woop-8
-  int csdf_target_res = 64;            // Per-axis voxel resolution (anisotropic up to target^3)
-  int max_convex_planes = 24;          // Max planes for convex-polytope fast path (1-3 AVX512 packs)
-  int small_vol_tri_threshold = 16;    // Direct SIMD scan threshold (no BVH)
-  double neg_hit_tol = 1e-11;          // Tiny negative-t tolerance for corner roundoff
+  bool enable_csdf = true;              // Pillar 2: Anisotropic CSDF + Inscribed Safe-Sphere/Cyl
+  bool enable_convex_fastpath = true;   // Pillar 3: Exact AVX-512 convex polytope solver
+  bool enable_bvh8 = true;              // Pillar 4: 8-wide NC-BVH8 + AVX-512 FP64 QuadPack8
+  int csdf_target_res = 64;             // Per-axis voxel resolution (anisotropic up to target^3)
+  int max_convex_planes = 48;           // Max planes for convex-polytope fast path
+  int small_vol_tri_threshold = 16;     // Direct SIMD scan threshold (no BVH)
+  double neg_hit_tol = 1e-11;           // Tiny negative-t tolerance for corner roundoff
+  bool enable_analytic_surfaces = true; // Pillar 5: Aether-ASD Per-Surface Analytic Distillation
 };
 
 // =============================================================================
@@ -87,16 +90,17 @@ struct BuildStats {
 };
 
 // =============================================================================
-// Internal Cache-Aligned SIMD Data Structures (Single-Pass Pure FP64 Woop-8!)
+// Internal Cache-Aligned SIMD Data Structures (16-Tri Shared-Diagonal QuadPack8!)
 // =============================================================================
 
-struct alignas(64) TriPack8 {
-  double v[3][3][8];     // 576B: v[vertex 0..2][axis 0..2][lane 0..7]
-  int32_t surf_idx[8];   // 32B
-  int32_t next_vol[8];   // 32B
-  int32_t tri_id[8];     // 32B
-  int32_t count;         // 4B
-  int32_t pad[7];
+struct alignas(64) QuadPack8 {
+  double v[4][3][8];     // 768B: v[0=A,1=B,2=C,3=D][axis 0..2][lane 0..7] -> T1=(A,B,C), T2=(A,C,D)
+  int32_t surf_idx[8];   //  32B
+  int32_t next_vol[8];   //  32B
+  int32_t tri_id1[8];    //  32B (T1 = A,B,C)
+  int32_t tri_id2[8];    //  32B (T2 = A,C,D; -1 if unpaired lone triangle)
+  int32_t count;         //   4B
+  int32_t pad[15];       //  60B -> 960B (vs 1408B for 2x TriPack8 = 32% smaller!)
 };
 
 struct alignas(64) GlobalTriPack8 {
@@ -117,7 +121,11 @@ struct alignas(64) BVH8Node {
   float min_z[8];
   float max_z[8];
   int32_t child[8];
-  int32_t pad[8];
+  // Zero-overhead quantized normal cone (occupies former 32B padding, 0 extra bytes!)
+  int8_t cn_x[8];
+  int8_t cn_y[8];
+  int8_t cn_z[8];
+  int8_t cn_thresh[8]; // Cull exiting ray if (q . u < cn_thresh); -128 disables culling
 };
 
 struct alignas(64) PlanePack8 {
@@ -133,8 +141,8 @@ struct alignas(64) PlanePack8 {
 };
 
 struct CSDFVoxel {
-  float safe_dist;   // Conservative lower bound on dist(voxel_center, nearest tri); 0 if boundary
-  int32_t vol_idx;   // >= 0 if entire voxel strictly inside vol_idx; -1 if boundary/unknown
+  float safe_dist;   // Conservative lower bound on dist(voxel_center, nearest global tri)
+  int32_t vol_idx;   // >=0: entire voxel in vol_idx; <=-2: center in -(vol_idx+2); -1: empty
 };
 
 enum class VolumeAccelType : uint8_t {
@@ -151,6 +159,7 @@ struct VolumeData {
   bool is_implicit_complement = false;
   bool is_graveyard = false;
   bool use_csdf = false;
+  bool has_analytic = false;
   VolumeAccelType accel_type = VolumeAccelType::EMPTY;
 
   double bbox_min[3] = {0.0, 0.0, 0.0};
@@ -268,12 +277,11 @@ public:
   double measure_volume(int32_t vol_idx) const;
   double measure_area(int32_t surf_idx) const;
 
-  // Ultra-fast zero-sqrt collision short-circuit (Per-Volume Inscribed + Anisotropic CSDF)
+  // Ultra-fast zero-sqrt collision short-circuit (isotropic API helper)
   inline bool can_short_circuit(
       int32_t vol_idx, const double xyz[3], double max_dist) const {
     const VolumeData& vd = volumes_[vol_idx];
 
-    // 1. Per-volume exact inscribed sphere (2 ns)
     if (vd.has_inscribed_sphere && max_dist < vd.ins_radius) {
       double dx = xyz[0] - vd.ins_center[0];
       double dy = xyz[1] - vd.ins_center[1];
@@ -282,7 +290,6 @@ public:
       if ((dx * dx + dy * dy + dz * dz) < (rem * rem)) return true;
     }
 
-    // 2. Per-volume exact inscribed Z-cylinder (3 ns)
     if (vd.has_inscribed_cyl && max_dist < vd.cyl_r_in) {
       if (xyz[2] - vd.cyl_zmin > max_dist && vd.cyl_zmax - xyz[2] > max_dist) {
         double dx = xyz[0] - vd.cyl_cx;
@@ -292,7 +299,6 @@ public:
       }
     }
 
-    // 3. Global Anisotropic CSDF Voxel Grid (3 ns, per-volume gated!)
     if (vd.use_csdf) {
       const int ix = static_cast<int>((xyz[0] - csdf_min_[0]) * csdf_inv_dx_[0]);
       const int iy = static_cast<int>((xyz[1] - csdf_min_[1]) * csdf_inv_dx_[1]);
@@ -301,7 +307,8 @@ public:
           static_cast<unsigned>(iy) < static_cast<unsigned>(csdf_ny_) &&
           static_cast<unsigned>(iz) < static_cast<unsigned>(csdf_nz_)) {
         const CSDFVoxel v = csdf_voxels_[(iz * csdf_ny_ + iy) * csdf_nx_ + ix];
-        if (v.vol_idx == vol_idx) {
+        const int32_t v_id = (v.vol_idx >= 0) ? v.vol_idx : ((v.vol_idx <= -2) ? -(v.vol_idx + 2) : -1);
+        if (v_id == vol_idx) {
           const double D = static_cast<double>(v.safe_dist);
           if (max_dist < D) {
             const double cx = csdf_min_[0] + (ix + 0.5) * csdf_dx_[0];
@@ -337,6 +344,7 @@ public:
 private:
   struct RawTri {
     double v[3][3];
+    int32_t v_idx[3];
     int32_t surf_idx;
     int32_t next_vol;
     int32_t bwd_vol;
@@ -345,7 +353,7 @@ private:
 
   struct PerVolBuildResult {
     std::vector<BVH8Node> nodes;
-    std::vector<TriPack8> packs;
+    std::vector<QuadPack8> packs;
     std::vector<PlanePack8> plane_packs;
   };
 
@@ -367,7 +375,8 @@ private:
   int point_in_volume_convex(const VolumeData& vd, const double xyz[3]) const;
   RayHit ray_fire_bvh8(
       const VolumeData& vd, const double org[3], const double dir[3],
-      double max_dist, int32_t exclude_tri_id, int ray_orientation) const;
+      double max_dist, int32_t exclude_tri_id, int ray_orientation,
+      double t_min_safe = 0.0) const;
 
   Config cfg_;
   BuildStats stats_;
@@ -377,11 +386,13 @@ private:
   int32_t implicit_complement_idx_ = -1;
 
   std::vector<BVH8Node> vol_nodes_;
-  std::vector<TriPack8> vol_packs_;
+  std::vector<QuadPack8> vol_packs_;
   std::vector<PlanePack8> plane_packs_;
 
   std::vector<BVH8Node> global_nodes_;
   std::vector<GlobalTriPack8> global_packs_;
+
+  AnalyticScene asd_;
 
   std::vector<TriNormal> tri_normals_;
 

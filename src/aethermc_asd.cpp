@@ -1,0 +1,1569 @@
+#include "aethermc/asd.hpp"
+#include "aethermc/aethermc.hpp"
+
+#include <algorithm>
+#include <cmath>
+#include <cstdint>
+#include <immintrin.h>
+#include <limits>
+#include <map>
+#include <unordered_map>
+#include <unordered_set>
+#include <vector>
+
+namespace aethermc {
+
+namespace {
+
+constexpr double INF_D = std::numeric_limits<double>::infinity();
+constexpr float INF_F = std::numeric_limits<float>::infinity();
+constexpr int32_t EMPTY_CHILD = std::numeric_limits<int32_t>::min();
+constexpr double PI = 3.14159265358979323846;
+
+struct AABB64 {
+  double lo[3] = {INF_D, INF_D, INF_D};
+  double hi[3] = {-INF_D, -INF_D, -INF_D};
+  void expand(const double p[3]) {
+    for (int a = 0; a < 3; ++a) {
+      if (p[a] < lo[a]) lo[a] = p[a];
+      if (p[a] > hi[a]) hi[a] = p[a];
+    }
+  }
+  void expand(const AABB64& b) {
+    for (int a = 0; a < 3; ++a) {
+      if (b.lo[a] < lo[a]) lo[a] = b.lo[a];
+      if (b.hi[a] > hi[a]) hi[a] = b.hi[a];
+    }
+  }
+  double area() const {
+    double dx = std::max(0.0, hi[0] - lo[0]);
+    double dy = std::max(0.0, hi[1] - lo[1]);
+    double dz = std::max(0.0, hi[2] - lo[2]);
+    return dx * dy + dy * dz + dz * dx;
+  }
+};
+
+struct PrimBox {
+  AABB64 bb;
+  double c[3];
+  int32_t orig_idx;
+};
+
+struct BinNode {
+  AABB64 bb;
+  int32_t left = -1, right = -1, first = 0, count = 0;
+  bool is_leaf() const { return count > 0; }
+};
+
+int32_t build_bin_bvh(std::vector<BinNode>& nodes, std::vector<PrimBox>& prims, int32_t first, int32_t count) {
+  int32_t idx = static_cast<int32_t>(nodes.size());
+  nodes.emplace_back();
+  AABB64 bb, cb;
+  for (int32_t i = first; i < first + count; ++i) {
+    bb.expand(prims[i].bb);
+    cb.expand(prims[i].c);
+  }
+  nodes[idx].bb = bb;
+  if (count <= 8) {
+    nodes[idx].first = first;
+    nodes[idx].count = count;
+    return idx;
+  }
+
+  constexpr int NB = 12;
+  int best_ax = -1, best_sp = -1;
+  double best_cost = INF_D;
+  for (int ax = 0; ax < 3; ++ax) {
+    double ext = cb.hi[ax] - cb.lo[ax];
+    if (ext <= 1e-15) continue;
+    AABB64 bbb[NB];
+    int bc[NB] = {};
+    double sc = NB / ext;
+    for (int32_t i = first; i < first + count; ++i) {
+      int b = std::clamp(static_cast<int>((prims[i].c[ax] - cb.lo[ax]) * sc), 0, NB - 1);
+      bc[b]++;
+      bbb[b].expand(prims[i].bb);
+    }
+    double la[NB - 1];
+    int lc[NB - 1];
+    AABB64 cur;
+    int cc = 0;
+    for (int b = 0; b < NB - 1; ++b) {
+      cc += bc[b];
+      if (bc[b]) cur.expand(bbb[b]);
+      lc[b] = cc;
+      la[b] = cur.area();
+    }
+    cur = AABB64{};
+    cc = 0;
+    for (int b = NB - 1; b > 0; --b) {
+      cc += bc[b];
+      if (bc[b]) cur.expand(bbb[b]);
+      if (lc[b - 1] == 0 || cc == 0) continue;
+      double cost = la[b - 1] * ((lc[b - 1] + 7) / 8) + cur.area() * ((cc + 7) / 8);
+      if (cost < best_cost) {
+        best_cost = cost;
+        best_ax = ax;
+        best_sp = b;
+      }
+    }
+  }
+
+  int32_t mid = first + count / 2;
+  if (best_ax >= 0) {
+    double cmin = cb.lo[best_ax], sc = NB / (cb.hi[best_ax] - cmin);
+    auto it = std::partition(prims.begin() + first, prims.begin() + first + count, [&](const PrimBox& p) {
+      return std::clamp(static_cast<int>((p.c[best_ax] - cmin) * sc), 0, NB - 1) < best_sp;
+    });
+    mid = static_cast<int32_t>(it - prims.begin());
+    if (mid == first || mid == first + count) mid = first + count / 2;
+  } else {
+    int ax = 0;
+    if (cb.hi[1] - cb.lo[1] > cb.hi[0] - cb.lo[0]) ax = 1;
+    if (cb.hi[2] - cb.lo[2] > cb.hi[ax] - cb.lo[ax]) ax = 2;
+    std::nth_element(prims.begin() + first, prims.begin() + mid, prims.begin() + first + count,
+                     [ax](const PrimBox& a, const PrimBox& b) { return a.c[ax] < b.c[ax]; });
+  }
+  int32_t l = build_bin_bvh(nodes, prims, first, mid - first);
+  int32_t r = build_bin_bvh(nodes, prims, mid, first + count - mid);
+  nodes[idx].left = l;
+  nodes[idx].right = r;
+  return idx;
+}
+
+template <typename EmitLeaf>
+int32_t collapse_asd_bvh8(
+    const std::vector<BinNode>& bn, int32_t root,
+    std::vector<ASDBVH8Node>& out, double pad, EmitLeaf&& emit_leaf) {
+  int32_t idx = static_cast<int32_t>(out.size());
+  out.emplace_back();
+  std::vector<int32_t> ch;
+  if (bn[root].is_leaf()) {
+    ch.push_back(root);
+  } else {
+    ch.push_back(bn[root].left);
+    ch.push_back(bn[root].right);
+    while (ch.size() < 8) {
+      int best = -1;
+      double ba = -1.0;
+      for (size_t i = 0; i < ch.size(); ++i) {
+        if (!bn[ch[i]].is_leaf() && bn[ch[i]].bb.area() > ba) {
+          ba = bn[ch[i]].bb.area();
+          best = static_cast<int>(i);
+        }
+      }
+      if (best < 0) break;
+      int32_t e = ch[best];
+      ch[best] = bn[e].left;
+      ch.push_back(bn[e].right);
+    }
+  }
+
+  ASDBVH8Node tmp{};
+  for (int k = 0; k < 8; ++k) {
+    tmp.min_x[k] = INF_F; tmp.max_x[k] = -INF_F;
+    tmp.min_y[k] = INF_F; tmp.max_y[k] = -INF_F;
+    tmp.min_z[k] = INF_F; tmp.max_z[k] = -INF_F;
+    tmp.child[k] = EMPTY_CHILD;
+  }
+  for (size_t k = 0; k < ch.size(); ++k) {
+    const BinNode& cn = bn[ch[k]];
+    tmp.min_x[k] = std::nextafter(static_cast<float>(cn.bb.lo[0] - pad), -INF_F);
+    tmp.max_x[k] = std::nextafter(static_cast<float>(cn.bb.hi[0] + pad), INF_F);
+    tmp.min_y[k] = std::nextafter(static_cast<float>(cn.bb.lo[1] - pad), -INF_F);
+    tmp.max_y[k] = std::nextafter(static_cast<float>(cn.bb.hi[1] + pad), INF_F);
+    tmp.min_z[k] = std::nextafter(static_cast<float>(cn.bb.lo[2] - pad), -INF_F);
+    tmp.max_z[k] = std::nextafter(static_cast<float>(cn.bb.hi[2] + pad), INF_F);
+    if (cn.is_leaf()) {
+      tmp.child[k] = -(emit_leaf(cn.first, cn.count) + 1);
+    } else {
+      tmp.child[k] = collapse_asd_bvh8(bn, ch[k], out, pad, emit_leaf);
+    }
+  }
+  out[idx] = tmp;
+  return idx;
+}
+
+struct ASDRay {
+  float inv_dx, inv_dy, inv_dz;
+  float neg_ox_ix, neg_oy_iy, neg_oz_iz;
+  void init(const double o[3], const double d[3]) {
+    auto si = [](double v) -> float {
+      return std::abs(v) < 1e-30 ? (v < 0.0 ? -1e30f : 1e30f) : static_cast<float>(1.0 / v);
+    };
+    inv_dx = si(d[0]); inv_dy = si(d[1]); inv_dz = si(d[2]);
+    neg_ox_ix = -static_cast<float>(o[0]) * inv_dx;
+    neg_oy_iy = -static_cast<float>(o[1]) * inv_dy;
+    neg_oz_iz = -static_cast<float>(o[2]) * inv_dz;
+  }
+};
+
+static inline uint32_t intersect_asd_node(
+    const ASDBVH8Node& n, const ASDRay& r, float t_best_f, float tnear_out[8]) {
+#if defined(__AVX2__)
+  __m256 vix = _mm256_set1_ps(r.inv_dx), viy = _mm256_set1_ps(r.inv_dy), viz = _mm256_set1_ps(r.inv_dz);
+  __m256 vnx = _mm256_set1_ps(r.neg_ox_ix), vny = _mm256_set1_ps(r.neg_oy_iy), vnz = _mm256_set1_ps(r.neg_oz_iz);
+  __m256 tx0 = _mm256_fmadd_ps(_mm256_load_ps(n.min_x), vix, vnx);
+  __m256 tx1 = _mm256_fmadd_ps(_mm256_load_ps(n.max_x), vix, vnx);
+  __m256 ty0 = _mm256_fmadd_ps(_mm256_load_ps(n.min_y), viy, vny);
+  __m256 ty1 = _mm256_fmadd_ps(_mm256_load_ps(n.max_y), viy, vny);
+  __m256 tz0 = _mm256_fmadd_ps(_mm256_load_ps(n.min_z), viz, vnz);
+  __m256 tz1 = _mm256_fmadd_ps(_mm256_load_ps(n.max_z), viz, vnz);
+  __m256 tnear = _mm256_max_ps(_mm256_max_ps(_mm256_min_ps(tx0, tx1), _mm256_min_ps(ty0, ty1)),
+                               _mm256_max_ps(_mm256_min_ps(tz0, tz1), _mm256_set1_ps(-1e-4f)));
+  __m256 tfar = _mm256_min_ps(
+      _mm256_add_ps(_mm256_mul_ps(_mm256_min_ps(_mm256_min_ps(_mm256_max_ps(tx0, tx1), _mm256_max_ps(ty0, ty1)),
+                                                _mm256_max_ps(tz0, tz1)),
+                                  _mm256_set1_ps(1.00001f)), _mm256_set1_ps(1e-4f)),
+      _mm256_set1_ps(t_best_f));
+  _mm256_storeu_ps(tnear_out, tnear);
+  return static_cast<uint32_t>(_mm256_movemask_ps(_mm256_cmp_ps(tnear, tfar, _CMP_LE_OQ)));
+#else
+  uint32_t mask = 0;
+  for (int k = 0; k < 8; ++k) {
+    float tx0 = n.min_x[k] * r.inv_dx + r.neg_ox_ix;
+    float tx1 = n.max_x[k] * r.inv_dx + r.neg_ox_ix;
+    float ty0 = n.min_y[k] * r.inv_dy + r.neg_oy_iy;
+    float ty1 = n.max_y[k] * r.inv_dy + r.neg_oy_iy;
+    float tz0 = n.min_z[k] * r.inv_dz + r.neg_oz_iz;
+    float tz1 = n.max_z[k] * r.inv_dz + r.neg_oz_iz;
+    float tn = std::max({std::min(tx0, tx1), std::min(ty0, ty1), std::min(tz0, tz1), -1e-4f});
+    float tf = std::min(std::min({std::max(tx0, tx1), std::max(ty0, ty1), std::max(tz0, tz1)}) * 1.00001f + 1e-4f, t_best_f);
+    tnear_out[k] = tn;
+    if (tn <= tf) mask |= (1u << k);
+  }
+  return mask;
+#endif
+}
+
+template <typename LeafFn>
+void traverse_asd_bvh8(
+    const ASDBVH8Node* nodes, int32_t node_cnt,
+    const ASDRay& ray, float& t_best_f, LeafFn&& on_leaf) {
+  if (node_cnt <= 0) return;
+  int32_t sn[64];
+  float sd[64];
+  int sp = 0, cur = 0;
+  while (true) {
+    const ASDBVH8Node& node = nodes[cur];
+    alignas(32) float tnear[8];
+    uint32_t mask = intersect_asd_node(node, ray, t_best_f, tnear);
+    if (mask) {
+      uint32_t m1 = mask & (mask - 1);
+      if (m1 == 0) {
+        int k = __builtin_ctz(mask);
+        int32_t ch = node.child[k];
+        if (ch >= 0) { cur = ch; continue; }
+        else if (ch != EMPTY_CHILD) on_leaf(-(ch + 1));
+      } else if ((m1 & (m1 - 1)) == 0) {
+        int k0 = __builtin_ctz(mask), k1 = __builtin_ctz(m1);
+        if (tnear[k0] > tnear[k1]) std::swap(k0, k1);
+        int32_t c0 = node.child[k0], c1 = node.child[k1];
+        float d1 = tnear[k1];
+        if (c0 < 0) {
+          if (c0 != EMPTY_CHILD) on_leaf(-(c0 + 1));
+          if (d1 <= t_best_f && c1 != EMPTY_CHILD) {
+            if (c1 >= 0) { cur = c1; continue; }
+            on_leaf(-(c1 + 1));
+          }
+        } else {
+          if (c1 != EMPTY_CHILD && sp < 64) { sn[sp] = c1; sd[sp] = d1; ++sp; }
+          cur = c0;
+          continue;
+        }
+      } else {
+        int32_t hc[8]; float ht[8]; int n = 0;
+        while (mask) {
+          int k = __builtin_ctz(mask); mask &= (mask - 1);
+          int32_t ch = node.child[k];
+          if (ch != EMPTY_CHILD) { hc[n] = ch; ht[n] = tnear[k]; ++n; }
+        }
+        for (int i = 1; i < n; ++i) {
+          int32_t kc = hc[i]; float kt = ht[i]; int j = i - 1;
+          while (j >= 0 && ht[j] < kt) { hc[j + 1] = hc[j]; ht[j + 1] = ht[j]; --j; }
+          hc[j + 1] = kc; ht[j + 1] = kt;
+        }
+        int32_t next_node = -1;
+        for (int i = n - 1; i >= 0; --i) {
+          if (ht[i] > t_best_f) continue;
+          int32_t ch = hc[i];
+          if (ch < 0 && next_node < 0) on_leaf(-(ch + 1));
+          else if (ch >= 0 && next_node < 0) next_node = ch;
+          else if (sp < 64) { sn[sp] = ch; sd[sp] = ht[i]; ++sp; }
+        }
+        if (next_node >= 0) { cur = next_node; continue; }
+      }
+    }
+    bool popped = false;
+    while (sp > 0) {
+      --sp;
+      if (sd[sp] > t_best_f) continue;
+      int32_t ch = sn[sp];
+      if (ch < 0) on_leaf(-(ch + 1));
+      else { cur = ch; popped = true; break; }
+    }
+    if (!popped) break;
+  }
+}
+
+bool solve_4x4(double A[4][4], double b[4], double x[4]) {
+  for (int i = 0; i < 4; ++i) {
+    int piv = i;
+    for (int r = i + 1; r < 4; ++r)
+      if (std::abs(A[r][i]) > std::abs(A[piv][i])) piv = r;
+    if (std::abs(A[piv][i]) < 1e-18) return false;
+    if (piv != i) {
+      for (int c = i; c < 4; ++c) std::swap(A[i][c], A[piv][c]);
+      std::swap(b[i], b[piv]);
+    }
+    for (int r = i + 1; r < 4; ++r) {
+      double f = A[r][i] / A[i][i];
+      for (int c = i; c < 4; ++c) A[r][c] -= f * A[i][c];
+      b[r] -= f * b[i];
+    }
+  }
+  for (int i = 3; i >= 0; --i) {
+    double s = b[i];
+    for (int c = i + 1; c < 4; ++c) s -= A[i][c] * x[c];
+    x[i] = s / A[i][i];
+  }
+  return true;
+}
+
+bool solve_3x3(double A[3][3], double b[3], double x[3]) {
+  for (int i = 0; i < 3; ++i) {
+    int piv = i;
+    for (int r = i + 1; r < 3; ++r)
+      if (std::abs(A[r][i]) > std::abs(A[piv][i])) piv = r;
+    if (std::abs(A[piv][i]) < 1e-18) return false;
+    if (piv != i) {
+      for (int c = i; c < 3; ++c) std::swap(A[i][c], A[piv][c]);
+      std::swap(b[i], b[piv]);
+    }
+    for (int r = i + 1; r < 3; ++r) {
+      double f = A[r][i] / A[i][i];
+      for (int c = i; c < 3; ++c) A[r][c] -= f * A[i][c];
+      b[r] -= f * b[i];
+    }
+  }
+  for (int i = 2; i >= 0; --i) {
+    double s = b[i];
+    for (int c = i + 1; c < 3; ++c) s -= A[i][c] * x[c];
+    x[i] = s / A[i][i];
+  }
+  return true;
+}
+
+bool is_closed_manifold_surface(const MeshInput& mi, const std::vector<int32_t>& tris) {
+  std::unordered_map<uint64_t, int> ecnt;
+  ecnt.reserve(tris.size() * 2);
+  for (int32_t ti : tris) {
+    int32_t v[3] = {mi.triangles[3 * ti], mi.triangles[3 * ti + 1], mi.triangles[3 * ti + 2]};
+    for (int e = 0; e < 3; ++e) {
+      int32_t a = v[e], b = v[(e + 1) % 3];
+      if (a > b) std::swap(a, b);
+      uint64_t k = (static_cast<uint64_t>(static_cast<uint32_t>(a)) << 32) | static_cast<uint32_t>(b);
+      ecnt[k]++;
+    }
+  }
+  for (const auto& kv : ecnt) {
+    if (kv.second != 2) return false;
+  }
+  return !ecnt.empty();
+}
+
+AnalyticSurf distill_single_surface(
+    const MeshInput& mi, int32_t s, const std::vector<int32_t>& tris, double rel_tol) {
+  AnalyticSurf as;
+  as.surf_idx = s;
+  as.fwd_vol = mi.surfaces[s].fwd_vol_idx;
+  as.bwd_vol = mi.surfaces[s].bwd_vol_idx;
+  if (tris.size() < 12) return as;
+  if (!is_closed_manifold_surface(mi, tris)) return as;
+
+  std::unordered_set<int32_t> vset;
+  double lo[3] = {INF_D, INF_D, INF_D}, hi[3] = {-INF_D, -INF_D, -INF_D};
+  double mesh_area = 0.0;
+  for (int32_t ti : tris) {
+    const double* p0 = &mi.vertices[3 * mi.triangles[3 * ti + 0]];
+    const double* p1 = &mi.vertices[3 * mi.triangles[3 * ti + 1]];
+    const double* p2 = &mi.vertices[3 * mi.triangles[3 * ti + 2]];
+    double e1[3] = {p1[0] - p0[0], p1[1] - p0[1], p1[2] - p0[2]};
+    double e2[3] = {p2[0] - p0[0], p2[1] - p0[1], p2[2] - p0[2]};
+    double cx = e1[1] * e2[2] - e1[2] * e2[1];
+    double cy = e1[2] * e2[0] - e1[0] * e2[2];
+    double cz = e1[0] * e2[1] - e1[1] * e2[0];
+    mesh_area += 0.5 * std::sqrt(cx * cx + cy * cy + cz * cz);
+    for (int k = 0; k < 3; ++k) {
+      int32_t vi = mi.triangles[3 * ti + k];
+      if (vset.insert(vi).second) {
+        for (int a = 0; a < 3; ++a) {
+          lo[a] = std::min(lo[a], mi.vertices[3 * vi + a]);
+          hi[a] = std::max(hi[a], mi.vertices[3 * vi + a]);
+        }
+      }
+    }
+  }
+  double diag = std::sqrt((hi[0] - lo[0]) * (hi[0] - lo[0]) +
+                          (hi[1] - lo[1]) * (hi[1] - lo[1]) +
+                          (hi[2] - lo[2]) * (hi[2] - lo[2]));
+  if (diag <= 1e-12) return as;
+  double tol = rel_tol * diag;
+
+  // 1) EXACT SPHERE
+  {
+    double A[4][4] = {}, b[4] = {}, sol[4] = {};
+    for (int32_t vi : vset) {
+      const double* p = &mi.vertices[3 * vi];
+      double row[4] = {2.0 * p[0], 2.0 * p[1], 2.0 * p[2], 1.0};
+      double rhs = p[0] * p[0] + p[1] * p[1] + p[2] * p[2];
+      for (int r = 0; r < 4; ++r) {
+        b[r] += row[r] * rhs;
+        for (int c = 0; c < 4; ++c) A[r][c] += row[r] * row[c];
+      }
+    }
+    if (solve_4x4(A, b, sol)) {
+      double cx = sol[0], cy = sol[1], cz = sol[2];
+      double r2 = sol[3] + cx * cx + cy * cy + cz * cz;
+      if (r2 > 0.0) {
+        double R = std::sqrt(r2);
+        double max_res = 0.0;
+        for (int32_t vi : vset) {
+          const double* p = &mi.vertices[3 * vi];
+          double dr = std::abs(std::sqrt((p[0] - cx) * (p[0] - cx) + (p[1] - cy) * (p[1] - cy) +
+                                         (p[2] - cz) * (p[2] - cz)) - R);
+          if (dr > max_res) max_res = dr;
+        }
+        double a_ana = 4.0 * PI * R * R;
+        if (max_res <= rel_tol * R && std::abs(mesh_area - a_ana) <= 0.05 * a_ana) {
+          double dot_sum = 0.0;
+          bool norm_ok = true;
+          for (int32_t ti : tris) {
+            const double* p0 = &mi.vertices[3 * mi.triangles[3 * ti + 0]];
+            const double* p1 = &mi.vertices[3 * mi.triangles[3 * ti + 1]];
+            const double* p2 = &mi.vertices[3 * mi.triangles[3 * ti + 2]];
+            double e1[3] = {p1[0] - p0[0], p1[1] - p0[1], p1[2] - p0[2]};
+            double e2[3] = {p2[0] - p0[0], p2[1] - p0[1], p2[2] - p0[2]};
+            double nx = e1[1] * e2[2] - e1[2] * e2[1];
+            double ny = e1[2] * e2[0] - e1[0] * e2[2];
+            double nz = e1[0] * e2[1] - e1[1] * e2[0];
+            double nl = std::sqrt(nx * nx + ny * ny + nz * nz);
+            if (nl <= 1e-18) continue;
+            double mx = (p0[0] + p1[0] + p2[0]) / 3.0 - cx;
+            double my = (p0[1] + p1[1] + p2[1]) / 3.0 - cy;
+            double mz = (p0[2] + p1[2] + p2[2]) / 3.0 - cz;
+            double ml = std::sqrt(mx * mx + my * my + mz * mz);
+            if (ml <= 1e-18) continue;
+            double d = (nx * mx + ny * my + nz * mz) / (nl * ml);
+            if (dot_sum != 0.0 && d * dot_sum < 0.0) { norm_ok = false; break; }
+            dot_sum += d;
+          }
+          if (norm_ok && std::abs(dot_sum) > 0.5) {
+            as.kind = AnalyticKind::SPHERE;
+            as.cx = cx; as.cy = cy; as.cz = cz;
+            as.r = R; as.r2 = R * R;
+            as.sign_fwd = (dot_sum > 0.0) ? 1.0 : -1.0;
+            as.area = a_ana;
+            as.signed_vol = as.sign_fwd * (4.0 / 3.0) * PI * R * R * R;
+            as.bmin[0] = cx - R; as.bmax[0] = cx + R;
+            as.bmin[1] = cy - R; as.bmax[1] = cy + R;
+            as.bmin[2] = cz - R; as.bmax[2] = cz + R;
+            return as;
+          }
+        }
+      }
+    }
+  }
+
+  // 2) EXACT CAPPED Z-CYLINDER
+  {
+    std::unordered_set<int32_t> side_v;
+    bool caps_ok = true;
+    for (int32_t ti : tris) {
+      const double* p0 = &mi.vertices[3 * mi.triangles[3 * ti + 0]];
+      const double* p1 = &mi.vertices[3 * mi.triangles[3 * ti + 1]];
+      const double* p2 = &mi.vertices[3 * mi.triangles[3 * ti + 2]];
+      double e1[3] = {p1[0] - p0[0], p1[1] - p0[1], p1[2] - p0[2]};
+      double e2[3] = {p2[0] - p0[0], p2[1] - p0[1], p2[2] - p0[2]};
+      double nx = e1[1] * e2[2] - e1[2] * e2[1];
+      double ny = e1[2] * e2[0] - e1[0] * e2[2];
+      double nz = e1[0] * e2[1] - e1[1] * e2[0];
+      double nl = std::sqrt(nx * nx + ny * ny + nz * nz);
+      if (nl <= 1e-18) continue;
+      if (std::abs(nz / nl) > 0.999) {
+        double zm = (p0[2] + p1[2] + p2[2]) / 3.0;
+        if (std::abs(zm - lo[2]) > tol && std::abs(zm - hi[2]) > tol) { caps_ok = false; break; }
+      } else {
+        for (int k = 0; k < 3; ++k) side_v.insert(mi.triangles[3 * ti + k]);
+      }
+    }
+    if (caps_ok && side_v.size() >= 8) {
+      double A[3][3] = {}, b[3] = {}, sol[3] = {};
+      for (int32_t vi : side_v) {
+        double x = mi.vertices[3 * vi], y = mi.vertices[3 * vi + 1];
+        double row[3] = {2.0 * x, 2.0 * y, 1.0};
+        double rhs = x * x + y * y;
+        for (int r = 0; r < 3; ++r) {
+          b[r] += row[r] * rhs;
+          for (int c = 0; c < 3; ++c) A[r][c] += row[r] * row[c];
+        }
+      }
+      if (solve_3x3(A, b, sol)) {
+        double cx = sol[0], cy = sol[1];
+        double r2 = sol[2] + cx * cx + cy * cy;
+        if (r2 > 0.0) {
+          double R = std::sqrt(r2);
+          double max_res = 0.0;
+          for (int32_t vi : side_v) {
+            double dx = mi.vertices[3 * vi] - cx, dy = mi.vertices[3 * vi + 1] - cy;
+            max_res = std::max(max_res, std::abs(std::sqrt(dx * dx + dy * dy) - R));
+          }
+          double H = hi[2] - lo[2];
+          double a_ana = 2.0 * PI * R * H + 2.0 * PI * R * R;
+          if (max_res <= rel_tol * R && H > 1e-6 && std::abs(mesh_area - a_ana) <= 0.05 * a_ana) {
+            double dot_sum = 0.0;
+            bool norm_ok = true;
+            for (int32_t ti : tris) {
+              const double* p0 = &mi.vertices[3 * mi.triangles[3 * ti + 0]];
+              const double* p1 = &mi.vertices[3 * mi.triangles[3 * ti + 1]];
+              const double* p2 = &mi.vertices[3 * mi.triangles[3 * ti + 2]];
+              double e1[3] = {p1[0] - p0[0], p1[1] - p0[1], p1[2] - p0[2]};
+              double e2[3] = {p2[0] - p0[0], p2[1] - p0[1], p2[2] - p0[2]};
+              double nx = e1[1] * e2[2] - e1[2] * e2[1];
+              double ny = e1[2] * e2[0] - e1[0] * e2[2];
+              double nz = e1[0] * e2[1] - e1[1] * e2[0];
+              double nl = std::sqrt(nx * nx + ny * ny + nz * nz);
+              if (nl <= 1e-18) continue;
+              double d = 0.0;
+              if (std::abs(nz / nl) > 0.999) {
+                double zm = (p0[2] + p1[2] + p2[2]) / 3.0;
+                d = (zm > 0.5 * (lo[2] + hi[2])) ? (nz / nl) : (-nz / nl);
+              } else {
+                double mx = (p0[0] + p1[0] + p2[0]) / 3.0 - cx;
+                double my = (p0[1] + p1[1] + p2[1]) / 3.0 - cy;
+                double ml = std::sqrt(mx * mx + my * my);
+                if (ml <= 1e-18) continue;
+                d = (nx * mx + ny * my) / (nl * ml);
+              }
+              if (dot_sum != 0.0 && d * dot_sum < 0.0) { norm_ok = false; break; }
+              dot_sum += d;
+            }
+            if (norm_ok && std::abs(dot_sum) > 0.5) {
+              as.kind = AnalyticKind::ZCYL;
+              as.cx = cx; as.cy = cy; as.r = R; as.r2 = R * R;
+              as.zmin = lo[2]; as.zmax = hi[2];
+              as.sign_fwd = (dot_sum > 0.0) ? 1.0 : -1.0;
+              as.area = a_ana;
+              as.signed_vol = as.sign_fwd * PI * R * R * H;
+              as.bmin[0] = cx - R; as.bmax[0] = cx + R;
+              as.bmin[1] = cy - R; as.bmax[1] = cy + R;
+              as.bmin[2] = lo[2]; as.bmax[2] = hi[2];
+              return as;
+            }
+          }
+        }
+      }
+    }
+  }
+
+  // 3) EXACT AXISYMMETRIC SURFACE OF REVOLUTION AROUND Z-AXIS (TOKAMAK D-TORUS, VESSELS)
+  {
+    double q = std::max(1e-3 * diag, 1e-6);
+    auto rz_key = [&](int32_t vi) -> std::pair<int64_t, int64_t> {
+      double x = mi.vertices[3 * vi], y = mi.vertices[3 * vi + 1], z = mi.vertices[3 * vi + 2];
+      return {static_cast<int64_t>(std::llround(std::sqrt(x * x + y * y) / q)),
+              static_cast<int64_t>(std::llround(z / q))};
+    };
+    struct RingAcc { double r_sum = 0.0, z_sum = 0.0; int cnt = 0; };
+    std::map<std::pair<int64_t, int64_t>, RingAcc> ring_acc;
+    struct SegAcc { double nr_sum = 0.0, nz_sum = 0.0; int cnt = 0; };
+    using SegKey = std::pair<std::pair<int64_t, int64_t>, std::pair<int64_t, int64_t>>;
+    std::map<SegKey, SegAcc> seg_acc;
+    bool rev_ok = true;
+
+    for (int32_t ti : tris) {
+      int32_t vs[3] = {mi.triangles[3 * ti], mi.triangles[3 * ti + 1], mi.triangles[3 * ti + 2]};
+      auto k0 = rz_key(vs[0]), k1 = rz_key(vs[1]), k2 = rz_key(vs[2]);
+      if (k0 != k1 && k1 != k2 && k0 != k2) { rev_ok = false; break; }
+      for (int k = 0; k < 3; ++k) {
+        double x = mi.vertices[3 * vs[k]], y = mi.vertices[3 * vs[k] + 1], z = mi.vertices[3 * vs[k] + 2];
+        auto& ra = ring_acc[rz_key(vs[k])];
+        ra.r_sum += std::sqrt(x * x + y * y);
+        ra.z_sum += z;
+        ra.cnt++;
+      }
+      auto ka = k0, kb = (k1 != k0) ? k1 : k2;
+      if (ka == kb) continue;
+      if (kb < ka) std::swap(ka, kb);
+      const double* p0 = &mi.vertices[3 * vs[0]];
+      const double* p1 = &mi.vertices[3 * vs[1]];
+      const double* p2 = &mi.vertices[3 * vs[2]];
+      double e1[3] = {p1[0] - p0[0], p1[1] - p0[1], p1[2] - p0[2]};
+      double e2[3] = {p2[0] - p0[0], p2[1] - p0[1], p2[2] - p0[2]};
+      double nx = e1[1] * e2[2] - e1[2] * e2[1];
+      double ny = e1[2] * e2[0] - e1[0] * e2[2];
+      double nz = e1[0] * e2[1] - e1[1] * e2[0];
+      double nl = std::sqrt(nx * nx + ny * ny + nz * nz);
+      if (nl <= 1e-18) continue;
+      nx /= nl; ny /= nl; nz /= nl;
+      double mx = (p0[0] + p1[0] + p2[0]) / 3.0;
+      double my = (p0[1] + p1[1] + p2[1]) / 3.0;
+      double mr = std::sqrt(mx * mx + my * my);
+      double nr = (mr > 1e-12) ? (nx * mx + ny * my) / mr : 0.0;
+      auto& sa = seg_acc[{ka, kb}];
+      sa.nr_sum += nr;
+      sa.nz_sum += nz;
+      sa.cnt++;
+    }
+
+    if (rev_ok && ring_acc.size() >= 3 && ring_acc.size() * 8 < tris.size()) {
+      double max_rz_res = 0.0;
+      for (int32_t vi : vset) {
+        double x = mi.vertices[3 * vi], y = mi.vertices[3 * vi + 1], z = mi.vertices[3 * vi + 2];
+        double r = std::sqrt(x * x + y * y);
+        const auto& ra = ring_acc[rz_key(vi)];
+        double dr = r - ra.r_sum / ra.cnt, dz = z - ra.z_sum / ra.cnt;
+        max_rz_res = std::max(max_rz_res, std::sqrt(dr * dr + dz * dz));
+      }
+      double a_ana = 0.0;
+      double v_ana = 0.0;
+      std::vector<FrustumSeg> segs;
+      segs.reserve(seg_acc.size());
+      double rmin_all = INF_D, rmax_all = 0.0, zmin_all = INF_D, zmax_all = -INF_D;
+      for (const auto& kv : seg_acc) {
+        const auto& ra = ring_acc[kv.first.first];
+        const auto& rb = ring_acc[kv.first.second];
+        FrustumSeg fs{};
+        fs.r0 = ra.r_sum / ra.cnt; fs.z0 = ra.z_sum / ra.cnt;
+        fs.r1 = rb.r_sum / rb.cnt; fs.z1 = rb.z_sum / rb.cnt;
+        double dr = fs.r1 - fs.r0, dz = fs.z1 - fs.z0;
+        double slen = std::sqrt(dr * dr + dz * dz);
+        if (slen <= 1e-12) continue;
+        a_ana += PI * (fs.r0 + fs.r1) * slen;
+        double n_r = dz / slen, n_z = -dr / slen;
+        if (n_r * kv.second.nr_sum + n_z * kv.second.nz_sum < 0.0) { n_r = -n_r; n_z = -n_z; }
+        fs.nr = n_r; fs.nz = n_z;
+        // Divergence theorem in cylindrical coords: V = (1/3) int (r*nr + z*nz) dA
+        double r_avg = 0.5 * (fs.r0 + fs.r1);
+        double r2_avg = (fs.r0 * fs.r0 + fs.r0 * fs.r1 + fs.r1 * fs.r1) / 3.0;
+        double rz_avg = (2.0 * fs.r0 * fs.z0 + fs.r0 * fs.z1 + fs.r1 * fs.z0 + 2.0 * fs.r1 * fs.z1) / 6.0;
+        v_ana += (2.0 * PI * slen / 3.0) * (r2_avg * n_r + rz_avg * n_z);
+        (void)r_avg;
+        fs.zmin = std::min(fs.z0, fs.z1); fs.zmax = std::max(fs.z0, fs.z1);
+        fs.rmin = std::min(fs.r0, fs.r1); fs.rmax = std::max(fs.r0, fs.r1);
+        fs.is_disk = (std::abs(dz) <= 1e-9 * diag);
+        fs.slope = fs.is_disk ? 0.0 : (dr / dz);
+        rmin_all = std::min(rmin_all, fs.rmin); rmax_all = std::max(rmax_all, fs.rmax);
+        zmin_all = std::min(zmin_all, fs.zmin); zmax_all = std::max(zmax_all, fs.zmax);
+        segs.push_back(fs);
+      }
+      if (max_rz_res <= tol && std::abs(mesh_area - a_ana) <= 0.05 * a_ana && !segs.empty()) {
+        as.kind = AnalyticKind::REVOLUTION_Z;
+        as.segs = std::move(segs);
+        as.area = a_ana;
+        as.signed_vol = v_ana;
+        as.rev_rmin = rmin_all; as.rev_rmax = rmax_all;
+        as.rev_zmin = zmin_all; as.rev_zmax = zmax_all;
+        as.bmin[0] = -rmax_all; as.bmax[0] = rmax_all;
+        as.bmin[1] = -rmax_all; as.bmax[1] = rmax_all;
+        as.bmin[2] = zmin_all; as.bmax[2] = zmax_all;
+        return as;
+      }
+    }
+  }
+  return as;
+}
+
+// =============================================================================
+// SIMD Analytic Pack Kernels (AVX-512 FP64 with Portable Scalar Fallback)
+// =============================================================================
+
+void intersect_sphere_pack8_vol(
+    const SpherePack8& pk, const double org[3], const double dir[3],
+    int ray_orientation, RayHit& best, float& t_best_f, double* hit_det_out) {
+  if (ray_orientation == 1) {
+#if defined(__AVX512F__) && defined(__AVX512DQ__)
+    __m512d vox = _mm512_set1_pd(org[0]), voy = _mm512_set1_pd(org[1]), voz = _mm512_set1_pd(org[2]);
+    __m512d vux = _mm512_set1_pd(dir[0]), vuy = _mm512_set1_pd(dir[1]), vuz = _mm512_set1_pd(dir[2]);
+    __m512d dx = _mm512_sub_pd(vox, _mm512_load_pd(pk.cx));
+    __m512d dy = _mm512_sub_pd(voy, _mm512_load_pd(pk.cy));
+    __m512d dz = _mm512_sub_pd(voz, _mm512_load_pd(pk.cz));
+    __m512d b = _mm512_fmadd_pd(dx, vux, _mm512_fmadd_pd(dy, vuy, _mm512_mul_pd(dz, vuz)));
+    __m512d c = _mm512_sub_pd(_mm512_fmadd_pd(dx, dx, _mm512_fmadd_pd(dy, dy, _mm512_mul_pd(dz, dz))),
+                              _mm512_load_pd(pk.r2));
+    __m512d disc = _mm512_fmsub_pd(b, b, c);
+    __mmask8 m = _mm512_cmp_pd_mask(disc, _mm512_setzero_pd(), _CMP_GT_OQ);
+    if (__builtin_expect(m == 0, 1)) return;
+    __m512d sq = _mm512_sqrt_pd(_mm512_max_pd(disc, _mm512_setzero_pd()));
+    __m512d sgn = _mm512_load_pd(pk.sign);
+    __m512d t = _mm512_sub_pd(_mm512_mul_pd(sgn, sq), b);
+    m &= _mm512_cmp_pd_mask(t, _mm512_set1_pd(-1e-11), _CMP_GE_OQ);
+    if (best.dist < INF_D) m &= _mm512_cmp_pd_mask(t, _mm512_set1_pd(best.dist), _CMP_LT_OQ);
+    if (m == 0) return;
+    alignas(64) double ta[8];
+    _mm512_store_pd(ta, t);
+    uint32_t bits = static_cast<uint32_t>(m);
+    while (bits) {
+      int i = __builtin_ctz(bits);
+      bits &= (bits - 1);
+      if (pk.surf_idx[i] < 0) continue;
+      double ti = (ta[i] < 0.0) ? 0.0 : ta[i];
+      if (ti < best.dist) {
+        best.dist = ti;
+        best.surf_idx = pk.surf_idx[i];
+        best.next_vol_idx = pk.next_vol[i];
+        best.tri_id = -1;
+        t_best_f = std::nextafter(static_cast<float>(ti), INF_F);
+        if (hit_det_out) *hit_det_out = 1.0;
+      }
+    }
+    return;
+#endif
+  }
+  // General orientation (ray_orientation == 0 or -1, or non-AVX512 fallback)
+  for (int i = 0; i < pk.count; ++i) {
+    if (pk.surf_idx[i] < 0) continue;
+    double dx = org[0] - pk.cx[i], dy = org[1] - pk.cy[i], dz = org[2] - pk.cz[i];
+    double b = dx * dir[0] + dy * dir[1] + dz * dir[2];
+    double c = dx * dx + dy * dy + dz * dz - pk.r2[i];
+    double disc = b * b - c;
+    if (disc <= 0.0) continue;
+    double sq = std::sqrt(disc);
+    double roots[2] = {-b - sq, -b + sq};
+    double ndots[2] = {-sq * pk.sign[i], sq * pk.sign[i]};
+    for (int r = 0; r < 2; ++r) {
+      double t = roots[r];
+      double nd = ndots[r];
+      if (ray_orientation > 0 && nd <= 0.0) continue;
+      if (ray_orientation < 0 && nd >= 0.0) continue;
+      if (t >= -1e-11 && t < best.dist) {
+        double ti = (t < 0.0) ? 0.0 : t;
+        best.dist = ti;
+        best.surf_idx = pk.surf_idx[i];
+        best.next_vol_idx = pk.next_vol[i];
+        best.tri_id = -1;
+        t_best_f = std::nextafter(static_cast<float>(ti), INF_F);
+        if (hit_det_out) *hit_det_out = nd;
+      }
+    }
+  }
+}
+
+void intersect_zcyl_pack8_vol(
+    const ZCylPack8& pk, const double org[3], const double dir[3],
+    int ray_orientation, RayHit& best, float& t_best_f, double* hit_det_out) {
+  const double a_xy = dir[0] * dir[0] + dir[1] * dir[1];
+  if (ray_orientation == 1) {
+#if defined(__AVX512F__) && defined(__AVX512DQ__)
+    if (a_xy > 1e-24) {
+      __m512d vox = _mm512_set1_pd(org[0]), voy = _mm512_set1_pd(org[1]);
+      __m512d vux = _mm512_set1_pd(dir[0]), vuy = _mm512_set1_pd(dir[1]);
+      __m512d dx = _mm512_sub_pd(vox, _mm512_load_pd(pk.cx));
+      __m512d dy = _mm512_sub_pd(voy, _mm512_load_pd(pk.cy));
+      __m512d b = _mm512_fmadd_pd(dx, vux, _mm512_mul_pd(dy, vuy));
+      __m512d c = _mm512_sub_pd(_mm512_fmadd_pd(dx, dx, _mm512_mul_pd(dy, dy)), _mm512_load_pd(pk.r2));
+      __m512d disc = _mm512_fmsub_pd(b, b, _mm512_mul_pd(_mm512_set1_pd(a_xy), c));
+      __mmask8 m = _mm512_cmp_pd_mask(disc, _mm512_setzero_pd(), _CMP_GT_OQ);
+      if (m) {
+        __m512d sq = _mm512_sqrt_pd(_mm512_max_pd(disc, _mm512_setzero_pd()));
+        __m512d sgn = _mm512_load_pd(pk.sign);
+        __m512d t = _mm512_mul_pd(_mm512_sub_pd(_mm512_mul_pd(sgn, sq), b), _mm512_set1_pd(1.0 / a_xy));
+        __m512d zh = _mm512_fmadd_pd(t, _mm512_set1_pd(dir[2]), _mm512_set1_pd(org[2]));
+        m &= _mm512_cmp_pd_mask(t, _mm512_set1_pd(-1e-11), _CMP_GE_OQ);
+        m &= _mm512_cmp_pd_mask(zh, _mm512_load_pd(pk.zmin), _CMP_GE_OQ);
+        m &= _mm512_cmp_pd_mask(zh, _mm512_load_pd(pk.zmax), _CMP_LE_OQ);
+        if (best.dist < INF_D) m &= _mm512_cmp_pd_mask(t, _mm512_set1_pd(best.dist), _CMP_LT_OQ);
+        if (m) {
+          alignas(64) double ta[8];
+          _mm512_store_pd(ta, t);
+          uint32_t bits = static_cast<uint32_t>(m);
+          while (bits) {
+            int i = __builtin_ctz(bits); bits &= (bits - 1);
+            if (pk.surf_idx[i] < 0) continue;
+            double ti = (ta[i] < 0.0) ? 0.0 : ta[i];
+            if (ti < best.dist) {
+              best.dist = ti;
+              best.surf_idx = pk.surf_idx[i];
+              best.next_vol_idx = pk.next_vol[i];
+              best.tri_id = -1;
+              t_best_f = std::nextafter(static_cast<float>(ti), INF_F);
+              if (hit_det_out) *hit_det_out = 1.0;
+            }
+          }
+        }
+      }
+    }
+    if (std::abs(dir[2]) > 1e-15) {
+      double inv_uz = 1.0 / dir[2];
+      for (int i = 0; i < pk.count; ++i) {
+        if (pk.surf_idx[i] < 0) continue;
+        double zcap = (pk.sign[i] > 0.0) ? ((dir[2] > 0.0) ? pk.zmax[i] : pk.zmin[i])
+                                         : ((dir[2] > 0.0) ? pk.zmin[i] : pk.zmax[i]);
+        double tc = (zcap - org[2]) * inv_uz;
+        if (tc >= -1e-11 && tc < best.dist) {
+          double hx = org[0] + tc * dir[0] - pk.cx[i];
+          double hy = org[1] + tc * dir[1] - pk.cy[i];
+          if (hx * hx + hy * hy <= pk.r2[i] * (1.0 + 1e-11)) {
+            double ti = (tc < 0.0) ? 0.0 : tc;
+            best.dist = ti;
+            best.surf_idx = pk.surf_idx[i];
+            best.next_vol_idx = pk.next_vol[i];
+            best.tri_id = -1;
+            t_best_f = std::nextafter(static_cast<float>(ti), INF_F);
+            if (hit_det_out) *hit_det_out = 1.0;
+          }
+        }
+      }
+    }
+    return;
+#endif
+  }
+  // General orientation / scalar fallback
+  for (int i = 0; i < pk.count; ++i) {
+    if (pk.surf_idx[i] < 0) continue;
+    if (a_xy > 1e-24) {
+      double dx = org[0] - pk.cx[i], dy = org[1] - pk.cy[i];
+      double b = dx * dir[0] + dy * dir[1];
+      double c = dx * dx + dy * dy - pk.r2[i];
+      double disc = b * b - a_xy * c;
+      if (disc > 0.0) {
+        double sq = std::sqrt(disc);
+        double roots[2] = {(-b - sq) / a_xy, (-b + sq) / a_xy};
+        double ndots[2] = {-sq * pk.sign[i], sq * pk.sign[i]};
+        for (int r = 0; r < 2; ++r) {
+          double t = roots[r], nd = ndots[r];
+          if (ray_orientation > 0 && nd <= 0.0) continue;
+          if (ray_orientation < 0 && nd >= 0.0) continue;
+          if (t >= -1e-11 && t < best.dist) {
+            double zh = org[2] + t * dir[2];
+            if (zh >= pk.zmin[i] && zh <= pk.zmax[i]) {
+              double ti = (t < 0.0) ? 0.0 : t;
+              best.dist = ti; best.surf_idx = pk.surf_idx[i]; best.next_vol_idx = pk.next_vol[i];
+              best.tri_id = -1; t_best_f = std::nextafter(static_cast<float>(ti), INF_F);
+              if (hit_det_out) *hit_det_out = nd;
+            }
+          }
+        }
+      }
+    }
+    if (std::abs(dir[2]) > 1e-15) {
+      double inv_uz = 1.0 / dir[2];
+      double zcaps[2] = {pk.zmin[i], pk.zmax[i]};
+      double cap_nz[2] = {-pk.sign[i], pk.sign[i]};
+      for (int c_i = 0; c_i < 2; ++c_i) {
+        double nd = cap_nz[c_i] * dir[2];
+        if (ray_orientation > 0 && nd <= 0.0) continue;
+        if (ray_orientation < 0 && nd >= 0.0) continue;
+        double tc = (zcaps[c_i] - org[2]) * inv_uz;
+        if (tc >= -1e-11 && tc < best.dist) {
+          double hx = org[0] + tc * dir[0] - pk.cx[i];
+          double hy = org[1] + tc * dir[1] - pk.cy[i];
+          if (hx * hx + hy * hy <= pk.r2[i] * (1.0 + 1e-11)) {
+            double ti = (tc < 0.0) ? 0.0 : tc;
+            best.dist = ti; best.surf_idx = pk.surf_idx[i]; best.next_vol_idx = pk.next_vol[i];
+            best.tri_id = -1; t_best_f = std::nextafter(static_cast<float>(ti), INF_F);
+            if (hit_det_out) *hit_det_out = nd;
+          }
+        }
+      }
+    }
+  }
+}
+
+void intersect_frustum_pack8_vol(
+    const FrustumPack8& pk, const double org[3], const double dir[3],
+    int32_t exclude_tri_id, int ray_orientation, RayHit& best, float& t_best_f, double* hit_det_out) {
+  const double ox = org[0], oy = org[1], oz = org[2];
+  const double ux = dir[0], uy = dir[1], uz = dir[2];
+  const double uxy2 = ux * ux + uy * uy;
+  const double ouxy = ox * ux + oy * uy;
+  const double oxy2 = ox * ox + oy * oy;
+
+  auto test_root = [&](int i, double t) {
+    if (pk.is_disk[i] || pk.surf_idx[i] < 0) return;
+    if (t < -1e-10 || t >= best.dist) return;
+    if (pk.seg_uid[i] == exclude_tri_id && t < 1e-9) return;
+    double zh = oz + t * uz;
+    if (zh < pk.zmin[i] || zh > pk.zmax[i]) return;
+    double hx = ox + t * ux, hy = oy + t * uy;
+    double hr = std::sqrt(hx * hx + hy * hy);
+    double ndot = pk.nr[i] * (hx * ux + hy * uy) + pk.nz[i] * hr * uz;
+    if (ray_orientation > 0 && ndot <= 0.0) return;
+    if (ray_orientation < 0 && ndot >= 0.0) return;
+    double ti = (t < 0.0) ? 0.0 : t;
+    if (ti < best.dist) {
+      best.dist = ti;
+      best.surf_idx = pk.surf_idx[i];
+      best.next_vol_idx = pk.next_vol[i];
+      best.tri_id = pk.seg_uid[i];
+      t_best_f = std::nextafter(static_cast<float>(ti), INF_F);
+      if (hit_det_out) *hit_det_out = ndot;
+    }
+  };
+
+#if defined(__AVX512F__) && defined(__AVX512DQ__)
+  __m512d sl = _mm512_load_pd(pk.slope);
+  __m512d s = _mm512_mul_pd(sl, _mm512_set1_pd(uz));
+  __m512d r0 = _mm512_fmadd_pd(sl, _mm512_sub_pd(_mm512_set1_pd(oz), _mm512_load_pd(pk.z0)), _mm512_load_pd(pk.r0));
+  __m512d A = _mm512_fnmadd_pd(s, s, _mm512_set1_pd(uxy2));
+  __m512d B = _mm512_fnmadd_pd(r0, s, _mm512_set1_pd(ouxy));
+  __m512d C = _mm512_fnmadd_pd(r0, r0, _mm512_set1_pd(oxy2));
+  __m512d disc = _mm512_fmsub_pd(B, B, _mm512_mul_pd(A, C));
+
+  __mmask8 m = _mm512_cmp_pd_mask(disc, _mm512_setzero_pd(), _CMP_GE_OQ);
+  if (m) {
+    __m512d sq = _mm512_sqrt_pd(_mm512_max_pd(disc, _mm512_setzero_pd()));
+    __m512d invA = _mm512_div_pd(_mm512_set1_pd(1.0), A);
+    __m512d t1 = _mm512_mul_pd(_mm512_sub_pd(_mm512_sub_pd(_mm512_setzero_pd(), B), sq), invA);
+    __m512d t2 = _mm512_mul_pd(_mm512_sub_pd(sq, B), invA);
+    __m512d z1 = _mm512_fmadd_pd(t1, _mm512_set1_pd(uz), _mm512_set1_pd(oz));
+    __m512d z2 = _mm512_fmadd_pd(t2, _mm512_set1_pd(uz), _mm512_set1_pd(oz));
+    __m512d zmin = _mm512_load_pd(pk.zmin), zmax = _mm512_load_pd(pk.zmax);
+    __m512d vneg = _mm512_set1_pd(-1e-10);
+    __m512d vbest = _mm512_set1_pd(best.dist);
+
+    __mmask8 m1 = m & _mm512_cmp_pd_mask(t1, vneg, _CMP_GE_OQ) & _mm512_cmp_pd_mask(t1, vbest, _CMP_LT_OQ)
+                    & _mm512_cmp_pd_mask(z1, zmin, _CMP_GE_OQ) & _mm512_cmp_pd_mask(z1, zmax, _CMP_LE_OQ);
+    __mmask8 m2 = m & _mm512_cmp_pd_mask(t2, vneg, _CMP_GE_OQ) & _mm512_cmp_pd_mask(t2, vbest, _CMP_LT_OQ)
+                    & _mm512_cmp_pd_mask(z2, zmin, _CMP_GE_OQ) & _mm512_cmp_pd_mask(z2, zmax, _CMP_LE_OQ);
+    if (m1 | m2) {
+      alignas(64) double t1a[8], t2a[8];
+      _mm512_store_pd(t1a, t1); _mm512_store_pd(t2a, t2);
+      uint32_t b1 = static_cast<uint32_t>(m1);
+      while (b1) { int i = __builtin_ctz(b1); b1 &= (b1 - 1); test_root(i, t1a[i]); }
+      uint32_t b2 = static_cast<uint32_t>(m2);
+      while (b2) { int i = __builtin_ctz(b2); b2 &= (b2 - 1); test_root(i, t2a[i]); }
+    }
+  }
+#else
+  for (int i = 0; i < pk.count; ++i) {
+    if (pk.is_disk[i] || pk.surf_idx[i] < 0) continue;
+    double s = pk.slope[i] * uz;
+    double r0 = pk.r0[i] + pk.slope[i] * (oz - pk.z0[i]);
+    double A = uxy2 - s * s;
+    double B = ouxy - r0 * s;
+    double C = oxy2 - r0 * r0;
+    if (std::abs(A) > 1e-18) {
+      double disc = B * B - A * C;
+      if (disc >= 0.0) {
+        double sq = std::sqrt(disc);
+        test_root(i, (-B - sq) / A);
+        test_root(i, (-B + sq) / A);
+      }
+    } else if (std::abs(B) > 1e-18) {
+      test_root(i, -0.5 * C / B);
+    }
+  }
+#endif
+  if (std::abs(uz) > 1e-15) {
+    for (int i = 0; i < pk.count; ++i) {
+      if (!pk.is_disk[i] || pk.surf_idx[i] < 0) continue;
+      double nd = pk.nz[i] * uz;
+      if (ray_orientation > 0 && nd <= 0.0) continue;
+      if (ray_orientation < 0 && nd >= 0.0) continue;
+      double t = (pk.z0[i] - oz) / uz;
+      if (t >= -1e-10 && t < best.dist) {
+        if (pk.seg_uid[i] == exclude_tri_id && t < 1e-9) continue;
+        double hx = ox + t * ux, hy = oy + t * uy;
+        double hr2 = hx * hx + hy * hy;
+        if (hr2 >= pk.rmin2[i] && hr2 <= pk.rmax2[i]) {
+          double ti = (t < 0.0) ? 0.0 : t;
+          best.dist = ti;
+          best.surf_idx = pk.surf_idx[i];
+          best.next_vol_idx = pk.next_vol[i];
+          best.tri_id = pk.seg_uid[i];
+          t_best_f = std::nextafter(static_cast<float>(ti), INF_F);
+          if (hit_det_out) *hit_det_out = nd;
+        }
+      }
+    }
+  }
+}
+
+} // namespace
+
+//==============================================================================
+// AnalyticScene Implementation
+//==============================================================================
+
+void AnalyticScene::clear() {
+  surfs_.clear();
+  vols_.clear();
+  sph_nodes_.clear(); sph_packs_.clear();
+  cyl_nodes_.clear(); cyl_packs_.clear();
+  fr_nodes_.clear(); fr_packs_.clear();
+  g_sph_nodes_.clear(); g_sph_packs_.clear();
+  g_cyl_nodes_.clear(); g_cyl_packs_.clear();
+  g_fr_nodes_.clear(); g_fr_packs_.clear();
+  num_distilled_surfs_ = 0;
+  num_distilled_tris_ = 0;
+}
+
+bool AnalyticScene::distill(const MeshInput& input, double rel_tol) {
+  clear();
+  const int32_t ns = static_cast<int32_t>(input.surfaces.size());
+  const int32_t nv = static_cast<int32_t>(input.volumes.size());
+  const int32_t nt = static_cast<int32_t>(input.triangles.size() / 3);
+  if (ns == 0 || nv == 0 || nt == 0) return false;
+
+  std::vector<std::vector<int32_t>> surf_tris(ns);
+  for (int32_t i = 0; i < nt; ++i) {
+    int32_t s = input.tri_surf_idx[i];
+    if (s >= 0 && s < ns) surf_tris[s].push_back(i);
+  }
+
+  surfs_.resize(ns);
+  int32_t d_surfs = 0;
+  int64_t d_tris = 0;
+#ifdef _OPENMP
+#pragma omp parallel for schedule(dynamic, 1) reduction(+ : d_surfs, d_tris)
+#endif
+  for (int32_t s = 0; s < ns; ++s) {
+    surfs_[s] = distill_single_surface(input, s, surf_tris[s], rel_tol);
+    if (surfs_[s].kind != AnalyticKind::FREEFORM) {
+      d_surfs++;
+      d_tris += static_cast<int64_t>(surf_tris[s].size());
+    }
+  }
+  num_distilled_surfs_ = d_surfs;
+  num_distilled_tris_ = d_tris;
+  if (d_surfs == 0) return false;
+
+  // Helper lambdas to build L1-resident BVH8 + 8-wide packs for spheres, cyls, frusta
+  struct SphRec { int32_t s, nxt, bwd; double sign; };
+  struct CylRec { int32_t s, nxt, bwd; double sign; };
+  struct FrRec { FrustumSeg fs; int32_t s, nxt, bwd, uid; double side; };
+
+  auto build_sph_hier = [&](const std::vector<SphRec>& recs,
+                            std::vector<ASDBVH8Node>& out_nodes,
+                            std::vector<SpherePack8>& out_packs,
+                            int32_t& node_off, int32_t& node_cnt,
+                            int32_t& pack_off, int32_t& pack_cnt) {
+    node_off = static_cast<int32_t>(out_nodes.size());
+    pack_off = static_cast<int32_t>(out_packs.size());
+    if (recs.empty()) { node_cnt = pack_cnt = 0; return; }
+
+    auto emit_sph = [&](const std::vector<SphRec>& chunk) -> int32_t {
+      int32_t local_idx = static_cast<int32_t>(out_packs.size()) - pack_off;
+      SpherePack8 pk{};
+      pk.count = static_cast<int32_t>(chunk.size());
+      for (int k = 0; k < 8; ++k) {
+        if (k < pk.count) {
+          const auto& rc = chunk[k];
+          const auto& sf = surfs_[rc.s];
+          pk.cx[k] = sf.cx; pk.cy[k] = sf.cy; pk.cz[k] = sf.cz; pk.r2[k] = sf.r2;
+          pk.sign[k] = rc.sign;
+          pk.surf_idx[k] = rc.s;
+          pk.next_vol[k] = rc.nxt;
+          pk.bwd_vol[k] = rc.bwd;
+        } else {
+          pk.surf_idx[k] = -1; pk.r2[k] = -1.0;
+        }
+      }
+      out_packs.push_back(pk);
+      return local_idx;
+    };
+
+    if (recs.size() <= 8) {
+      emit_sph(recs);
+      node_cnt = 0;
+      pack_cnt = 1;
+      return;
+    }
+
+    std::vector<PrimBox> prims(recs.size());
+    AABB64 gbb;
+    for (size_t i = 0; i < recs.size(); ++i) {
+      const auto& sf = surfs_[recs[i].s];
+      prims[i].orig_idx = static_cast<int32_t>(i);
+      prims[i].bb.expand(sf.bmin); prims[i].bb.expand(sf.bmax);
+      gbb.expand(prims[i].bb);
+      prims[i].c[0] = sf.cx; prims[i].c[1] = sf.cy; prims[i].c[2] = sf.cz;
+    }
+    double pad = 1e-5 * std::max({gbb.hi[0] - gbb.lo[0], gbb.hi[1] - gbb.lo[1], gbb.hi[2] - gbb.lo[2], 1.0});
+    std::vector<BinNode> bn;
+    int32_t root = build_bin_bvh(bn, prims, 0, static_cast<int32_t>(prims.size()));
+    std::vector<ASDBVH8Node> local_nodes;
+    collapse_asd_bvh8(bn, root, local_nodes, pad, [&](int32_t first, int32_t count) -> int32_t {
+      std::vector<SphRec> chunk;
+      chunk.reserve(count);
+      for (int32_t i = 0; i < count; ++i) chunk.push_back(recs[prims[first + i].orig_idx]);
+      return emit_sph(chunk);
+    });
+    out_nodes.insert(out_nodes.end(), local_nodes.begin(), local_nodes.end());
+    node_cnt = static_cast<int32_t>(local_nodes.size());
+    pack_cnt = static_cast<int32_t>(out_packs.size()) - pack_off;
+  };
+
+  auto build_cyl_hier = [&](const std::vector<CylRec>& recs,
+                            std::vector<ASDBVH8Node>& out_nodes,
+                            std::vector<ZCylPack8>& out_packs,
+                            int32_t& node_off, int32_t& node_cnt,
+                            int32_t& pack_off, int32_t& pack_cnt) {
+    node_off = static_cast<int32_t>(out_nodes.size());
+    pack_off = static_cast<int32_t>(out_packs.size());
+    if (recs.empty()) { node_cnt = pack_cnt = 0; return; }
+
+    auto emit_cyl = [&](const std::vector<CylRec>& chunk) -> int32_t {
+      int32_t local_idx = static_cast<int32_t>(out_packs.size()) - pack_off;
+      ZCylPack8 pk{};
+      pk.count = static_cast<int32_t>(chunk.size());
+      for (int k = 0; k < 8; ++k) {
+        if (k < pk.count) {
+          const auto& rc = chunk[k];
+          const auto& sf = surfs_[rc.s];
+          pk.cx[k] = sf.cx; pk.cy[k] = sf.cy; pk.r2[k] = sf.r2;
+          pk.zmin[k] = sf.zmin; pk.zmax[k] = sf.zmax;
+          pk.sign[k] = rc.sign;
+          pk.surf_idx[k] = rc.s;
+          pk.next_vol[k] = rc.nxt;
+          pk.bwd_vol[k] = rc.bwd;
+        } else {
+          pk.surf_idx[k] = -1; pk.r2[k] = -1.0;
+        }
+      }
+      out_packs.push_back(pk);
+      return local_idx;
+    };
+
+    if (recs.size() <= 8) {
+      emit_cyl(recs);
+      node_cnt = 0;
+      pack_cnt = 1;
+      return;
+    }
+
+    std::vector<PrimBox> prims(recs.size());
+    AABB64 gbb;
+    for (size_t i = 0; i < recs.size(); ++i) {
+      const auto& sf = surfs_[recs[i].s];
+      prims[i].orig_idx = static_cast<int32_t>(i);
+      prims[i].bb.expand(sf.bmin); prims[i].bb.expand(sf.bmax);
+      gbb.expand(prims[i].bb);
+      prims[i].c[0] = sf.cx; prims[i].c[1] = sf.cy; prims[i].c[2] = 0.5 * (sf.zmin + sf.zmax);
+    }
+    double pad = 1e-5 * std::max({gbb.hi[0] - gbb.lo[0], gbb.hi[1] - gbb.lo[1], gbb.hi[2] - gbb.lo[2], 1.0});
+    std::vector<BinNode> bn;
+    int32_t root = build_bin_bvh(bn, prims, 0, static_cast<int32_t>(prims.size()));
+    std::vector<ASDBVH8Node> local_nodes;
+    collapse_asd_bvh8(bn, root, local_nodes, pad, [&](int32_t first, int32_t count) -> int32_t {
+      std::vector<CylRec> chunk;
+      chunk.reserve(count);
+      for (int32_t i = 0; i < count; ++i) chunk.push_back(recs[prims[first + i].orig_idx]);
+      return emit_cyl(chunk);
+    });
+    out_nodes.insert(out_nodes.end(), local_nodes.begin(), local_nodes.end());
+    node_cnt = static_cast<int32_t>(local_nodes.size());
+    pack_cnt = static_cast<int32_t>(out_packs.size()) - pack_off;
+  };
+
+  auto build_fr_hier = [&](const std::vector<FrRec>& recs,
+                           std::vector<ASDBVH8Node>& out_nodes,
+                           std::vector<FrustumPack8>& out_packs,
+                           int32_t& node_off, int32_t& node_cnt,
+                           int32_t& pack_off, int32_t& pack_cnt) {
+    node_off = static_cast<int32_t>(out_nodes.size());
+    pack_off = static_cast<int32_t>(out_packs.size());
+    if (recs.empty()) { node_cnt = pack_cnt = 0; return; }
+
+    auto emit_fr = [&](const std::vector<FrRec>& chunk) -> int32_t {
+      int32_t local_idx = static_cast<int32_t>(out_packs.size()) - pack_off;
+      FrustumPack8 pk{};
+      pk.count = static_cast<int32_t>(chunk.size());
+      for (int k = 0; k < 8; ++k) {
+        if (k < pk.count) {
+          const auto& f = chunk[k];
+          pk.r0[k] = f.fs.r0; pk.z0[k] = f.fs.z0; pk.slope[k] = f.fs.slope;
+          pk.zmin[k] = f.fs.zmin - 1e-9; pk.zmax[k] = f.fs.zmax + 1e-9;
+          pk.rmin2[k] = f.fs.rmin * f.fs.rmin * (1.0 - 1e-9);
+          pk.rmax2[k] = f.fs.rmax * f.fs.rmax * (1.0 + 1e-9);
+          pk.nr[k] = f.fs.nr * f.side; pk.nz[k] = f.fs.nz * f.side;
+          pk.surf_idx[k] = f.s; pk.next_vol[k] = f.nxt; pk.bwd_vol[k] = f.bwd;
+          pk.seg_uid[k] = f.uid;
+          pk.is_disk[k] = f.fs.is_disk ? 1 : 0;
+        } else {
+          pk.surf_idx[k] = -1; pk.zmin[k] = 1e30; pk.zmax[k] = -1e30;
+        }
+      }
+      out_packs.push_back(pk);
+      return local_idx;
+    };
+
+    if (recs.size() <= 16) {
+      for (size_t i = 0; i < recs.size(); i += 8) {
+        std::vector<FrRec> chunk(recs.begin() + i, recs.begin() + std::min(recs.size(), i + 8));
+        emit_fr(chunk);
+      }
+      node_cnt = 0;
+      pack_cnt = static_cast<int32_t>(out_packs.size()) - pack_off;
+      return;
+    }
+
+    std::vector<PrimBox> prims(recs.size());
+    AABB64 gbb;
+    for (size_t i = 0; i < recs.size(); ++i) {
+      const auto& fs = recs[i].fs;
+      prims[i].orig_idx = static_cast<int32_t>(i);
+      double lo[3] = {-fs.rmax, -fs.rmax, fs.zmin};
+      double hi[3] = {fs.rmax, fs.rmax, fs.zmax};
+      prims[i].bb.expand(lo); prims[i].bb.expand(hi);
+      gbb.expand(prims[i].bb);
+      prims[i].c[0] = 0.0; prims[i].c[1] = 0.0; prims[i].c[2] = 0.5 * (fs.zmin + fs.zmax);
+    }
+    double pad = 1e-5 * std::max({gbb.hi[0] - gbb.lo[0], gbb.hi[1] - gbb.lo[1], gbb.hi[2] - gbb.lo[2], 1.0});
+    std::vector<BinNode> bn;
+    int32_t root = build_bin_bvh(bn, prims, 0, static_cast<int32_t>(prims.size()));
+    std::vector<ASDBVH8Node> local_nodes;
+    collapse_asd_bvh8(bn, root, local_nodes, pad, [&](int32_t first, int32_t count) -> int32_t {
+      std::vector<FrRec> chunk;
+      chunk.reserve(count);
+      for (int32_t i = 0; i < count; ++i) chunk.push_back(recs[prims[first + i].orig_idx]);
+      return emit_fr(chunk);
+    });
+    out_nodes.insert(out_nodes.end(), local_nodes.begin(), local_nodes.end());
+    node_cnt = static_cast<int32_t>(local_nodes.size());
+    pack_cnt = static_cast<int32_t>(out_packs.size()) - pack_off;
+  };
+
+  // Assign unique negative segment IDs for revolution frusta (<= -1000000)
+  std::vector<int32_t> surf_seg_base(ns, 0);
+  int32_t next_seg_uid = 0;
+  for (int32_t s = 0; s < ns; ++s) {
+    surf_seg_base[s] = next_seg_uid;
+    next_seg_uid += static_cast<int32_t>(surfs_[s].segs.size());
+  }
+
+  // Build per-volume analytic hierarchies
+  vols_.resize(nv);
+  for (int32_t v = 0; v < nv; ++v) {
+    std::vector<SphRec> vsph;
+    std::vector<CylRec> vcyl;
+    std::vector<FrRec> vfr;
+    for (int32_t s = 0; s < ns; ++s) {
+      if (surfs_[s].kind == AnalyticKind::FREEFORM) continue;
+      double side = 0.0;
+      int32_t nxt = -1;
+      if (surfs_[s].fwd_vol == v) { side = 1.0; nxt = surfs_[s].bwd_vol; }
+      else if (surfs_[s].bwd_vol == v) { side = -1.0; nxt = surfs_[s].fwd_vol; }
+      else continue;
+
+      if (surfs_[s].kind == AnalyticKind::SPHERE) {
+        vsph.push_back({s, nxt, v, side * surfs_[s].sign_fwd});
+      } else if (surfs_[s].kind == AnalyticKind::ZCYL) {
+        vcyl.push_back({s, nxt, v, side * surfs_[s].sign_fwd});
+      } else if (surfs_[s].kind == AnalyticKind::REVOLUTION_Z) {
+        int32_t base = surf_seg_base[s];
+        for (size_t k = 0; k < surfs_[s].segs.size(); ++k) {
+          vfr.push_back({surfs_[s].segs[k], s, nxt, v, -(1000000 + base + static_cast<int32_t>(k)), side});
+        }
+      }
+    }
+    auto& va = vols_[v];
+    va.has_any = (!vsph.empty() || !vcyl.empty() || !vfr.empty());
+    build_sph_hier(vsph, sph_nodes_, sph_packs_, va.sph_node_off, va.sph_node_cnt, va.sph_pack_off, va.sph_pack_cnt);
+    build_cyl_hier(vcyl, cyl_nodes_, cyl_packs_, va.cyl_node_off, va.cyl_node_cnt, va.cyl_pack_off, va.cyl_pack_cnt);
+    build_fr_hier(vfr, fr_nodes_, fr_packs_, va.fr_node_off, va.fr_node_cnt, va.fr_pack_off, va.fr_pack_cnt);
+  }
+
+  // Build global hierarchies (each distilled surface once, with fwd_vol orientation)
+  std::vector<SphRec> gsph;
+  std::vector<CylRec> gcyl;
+  std::vector<FrRec> gfr;
+  for (int32_t s = 0; s < ns; ++s) {
+    if (surfs_[s].kind == AnalyticKind::SPHERE) {
+      gsph.push_back({s, surfs_[s].fwd_vol, surfs_[s].bwd_vol, surfs_[s].sign_fwd});
+    } else if (surfs_[s].kind == AnalyticKind::ZCYL) {
+      gcyl.push_back({s, surfs_[s].fwd_vol, surfs_[s].bwd_vol, surfs_[s].sign_fwd});
+    } else if (surfs_[s].kind == AnalyticKind::REVOLUTION_Z) {
+      int32_t base = surf_seg_base[s];
+      for (size_t k = 0; k < surfs_[s].segs.size(); ++k) {
+        gfr.push_back({surfs_[s].segs[k], s, surfs_[s].fwd_vol, surfs_[s].bwd_vol,
+                       -(1000000 + base + static_cast<int32_t>(k)), 1.0});
+      }
+    }
+  }
+  int32_t d1, d2, d3, d4;
+  build_sph_hier(gsph, g_sph_nodes_, g_sph_packs_, d1, d2, d3, d4);
+  build_cyl_hier(gcyl, g_cyl_nodes_, g_cyl_packs_, d1, d2, d3, d4);
+  build_fr_hier(gfr, g_fr_nodes_, g_fr_packs_, d1, d2, d3, d4);
+  return true;
+}
+
+void AnalyticScene::ray_fire_volume(
+    int32_t vol_idx, const double org[3], const double dir[3],
+    int32_t exclude_tri_id, int ray_orientation, RayHit& best, double* hit_det_out) const {
+  const auto& va = vols_[vol_idx];
+  if (!va.has_any) return;
+
+  float t_best_f = (best.dist < INF_D) ? std::nextafter(static_cast<float>(best.dist), INF_F) : INF_F;
+  ASDRay ray;
+  bool ray_inited = false;
+  auto ensure_ray = [&]() {
+    if (!ray_inited) { ray.init(org, dir); ray_inited = true; }
+  };
+
+  if (va.sph_pack_cnt > 0) {
+    if (va.sph_node_cnt == 0) {
+      for (int32_t p = 0; p < va.sph_pack_cnt; ++p)
+        intersect_sphere_pack8_vol(sph_packs_[va.sph_pack_off + p], org, dir, ray_orientation, best, t_best_f, hit_det_out);
+    } else {
+      ensure_ray();
+      const SpherePack8* base = &sph_packs_[va.sph_pack_off];
+      traverse_asd_bvh8(&sph_nodes_[va.sph_node_off], va.sph_node_cnt, ray, t_best_f, [&](int32_t lp) {
+        intersect_sphere_pack8_vol(base[lp], org, dir, ray_orientation, best, t_best_f, hit_det_out);
+      });
+    }
+  }
+
+  if (va.cyl_pack_cnt > 0) {
+    if (va.cyl_node_cnt == 0) {
+      for (int32_t p = 0; p < va.cyl_pack_cnt; ++p)
+        intersect_zcyl_pack8_vol(cyl_packs_[va.cyl_pack_off + p], org, dir, ray_orientation, best, t_best_f, hit_det_out);
+    } else {
+      ensure_ray();
+      const ZCylPack8* base = &cyl_packs_[va.cyl_pack_off];
+      traverse_asd_bvh8(&cyl_nodes_[va.cyl_node_off], va.cyl_node_cnt, ray, t_best_f, [&](int32_t lp) {
+        intersect_zcyl_pack8_vol(base[lp], org, dir, ray_orientation, best, t_best_f, hit_det_out);
+      });
+    }
+  }
+
+  if (va.fr_pack_cnt > 0) {
+    if (va.fr_node_cnt == 0) {
+      for (int32_t p = 0; p < va.fr_pack_cnt; ++p)
+        intersect_frustum_pack8_vol(fr_packs_[va.fr_pack_off + p], org, dir, exclude_tri_id, ray_orientation, best, t_best_f, hit_det_out);
+    } else {
+      ensure_ray();
+      const FrustumPack8* base = &fr_packs_[va.fr_pack_off];
+      traverse_asd_bvh8(&fr_nodes_[va.fr_node_off], va.fr_node_cnt, ray, t_best_f, [&](int32_t lp) {
+        intersect_frustum_pack8_vol(base[lp], org, dir, exclude_tri_id, ray_orientation, best, t_best_f, hit_det_out);
+      });
+    }
+  }
+}
+
+void AnalyticScene::ray_fire_global(
+    const double org[3], const double dir[3], double& best_dist, int32_t& best_vol) const {
+  if (empty()) return;
+  RayHit tmp;
+  tmp.dist = best_dist;
+  double det = 0.0;
+  float t_best_f = (best_dist < INF_D) ? std::nextafter(static_cast<float>(best_dist), INF_F) : INF_F;
+  ASDRay ray;
+  ray.init(org, dir);
+
+  auto record_hit = [&](double prev_d) {
+    if (tmp.dist < prev_d && tmp.surf_idx >= 0) {
+      best_dist = tmp.dist;
+      const auto& sf = surfs_[tmp.surf_idx];
+      best_vol = (det > 0.0) ? sf.fwd_vol : sf.bwd_vol;
+    }
+  };
+
+  if (!g_sph_packs_.empty()) {
+    if (g_sph_nodes_.empty()) {
+      for (const auto& pk : g_sph_packs_) {
+        double pd = tmp.dist;
+        intersect_sphere_pack8_vol(pk, org, dir, 0, tmp, t_best_f, &det);
+        record_hit(pd);
+      }
+    } else {
+      traverse_asd_bvh8(g_sph_nodes_.data(), static_cast<int32_t>(g_sph_nodes_.size()), ray, t_best_f, [&](int32_t lp) {
+        double pd = tmp.dist;
+        intersect_sphere_pack8_vol(g_sph_packs_[lp], org, dir, 0, tmp, t_best_f, &det);
+        record_hit(pd);
+      });
+    }
+  }
+
+  if (!g_cyl_packs_.empty()) {
+    if (g_cyl_nodes_.empty()) {
+      for (const auto& pk : g_cyl_packs_) {
+        double pd = tmp.dist;
+        intersect_zcyl_pack8_vol(pk, org, dir, 0, tmp, t_best_f, &det);
+        record_hit(pd);
+      }
+    } else {
+      traverse_asd_bvh8(g_cyl_nodes_.data(), static_cast<int32_t>(g_cyl_nodes_.size()), ray, t_best_f, [&](int32_t lp) {
+        double pd = tmp.dist;
+        intersect_zcyl_pack8_vol(g_cyl_packs_[lp], org, dir, 0, tmp, t_best_f, &det);
+        record_hit(pd);
+      });
+    }
+  }
+
+  if (!g_fr_packs_.empty()) {
+    if (g_fr_nodes_.empty()) {
+      for (const auto& pk : g_fr_packs_) {
+        double pd = tmp.dist;
+        intersect_frustum_pack8_vol(pk, org, dir, -1, 0, tmp, t_best_f, &det);
+        record_hit(pd);
+      }
+    } else {
+      traverse_asd_bvh8(g_fr_nodes_.data(), static_cast<int32_t>(g_fr_nodes_.size()), ray, t_best_f, [&](int32_t lp) {
+        double pd = tmp.dist;
+        intersect_frustum_pack8_vol(g_fr_packs_[lp], org, dir, -1, 0, tmp, t_best_f, &det);
+        record_hit(pd);
+      });
+    }
+  }
+}
+
+double AnalyticScene::ray_fire_surface(
+    int32_t surf_idx, const double org[3], const double dir[3]) const {
+  if (!is_distilled(surf_idx)) return INF_D;
+  const auto& sf = surfs_[surf_idx];
+  RayHit best;
+  float tf = INF_F;
+  if (sf.kind == AnalyticKind::SPHERE) {
+    SpherePack8 pk{}; pk.count = 1;
+    pk.cx[0] = sf.cx; pk.cy[0] = sf.cy; pk.cz[0] = sf.cz; pk.r2[0] = sf.r2;
+    pk.sign[0] = sf.sign_fwd; pk.surf_idx[0] = surf_idx; pk.next_vol[0] = -1;
+    intersect_sphere_pack8_vol(pk, org, dir, 0, best, tf, nullptr);
+  } else if (sf.kind == AnalyticKind::ZCYL) {
+    ZCylPack8 pk{}; pk.count = 1;
+    pk.cx[0] = sf.cx; pk.cy[0] = sf.cy; pk.r2[0] = sf.r2;
+    pk.zmin[0] = sf.zmin; pk.zmax[0] = sf.zmax;
+    pk.sign[0] = sf.sign_fwd; pk.surf_idx[0] = surf_idx; pk.next_vol[0] = -1;
+    intersect_zcyl_pack8_vol(pk, org, dir, 0, best, tf, nullptr);
+  } else if (sf.kind == AnalyticKind::REVOLUTION_Z) {
+    for (size_t i = 0; i < sf.segs.size(); i += 8) {
+      FrustumPack8 pk{}; pk.count = static_cast<int32_t>(std::min<size_t>(8, sf.segs.size() - i));
+      for (int k = 0; k < 8; ++k) {
+        if (k < pk.count) {
+          const auto& fs = sf.segs[i + k];
+          pk.r0[k] = fs.r0; pk.z0[k] = fs.z0; pk.slope[k] = fs.slope;
+          pk.zmin[k] = fs.zmin - 1e-9; pk.zmax[k] = fs.zmax + 1e-9;
+          pk.rmin2[k] = fs.rmin * fs.rmin * (1.0 - 1e-9);
+          pk.rmax2[k] = fs.rmax * fs.rmax * (1.0 + 1e-9);
+          pk.nr[k] = fs.nr; pk.nz[k] = fs.nz;
+          pk.surf_idx[k] = surf_idx; pk.next_vol[k] = -1; pk.seg_uid[k] = -1;
+          pk.is_disk[k] = fs.is_disk ? 1 : 0;
+        } else {
+          pk.surf_idx[k] = -1; pk.zmin[k] = 1e30; pk.zmax[k] = -1e30;
+        }
+      }
+      intersect_frustum_pack8_vol(pk, org, dir, -1, 0, best, tf, nullptr);
+    }
+  }
+  return best.dist;
+}
+
+double AnalyticScene::closest_dist2_global(const double pt[3]) const {
+  if (empty()) return INF_D;
+  double best_d2 = INF_D;
+  const double pr_xy = std::sqrt(pt[0] * pt[0] + pt[1] * pt[1]);
+  for (const auto& sf : surfs_) {
+    if (sf.kind == AnalyticKind::SPHERE) {
+      double dx = pt[0] - sf.cx, dy = pt[1] - sf.cy, dz = pt[2] - sf.cz;
+      double d = std::abs(std::sqrt(dx * dx + dy * dy + dz * dz) - sf.r);
+      if (d * d < best_d2) best_d2 = d * d;
+    } else if (sf.kind == AnalyticKind::ZCYL) {
+      double dx = pt[0] - sf.cx, dy = pt[1] - sf.cy;
+      double r = std::sqrt(dx * dx + dy * dy);
+      double dr = r - sf.r;
+      double dz = (pt[2] < sf.zmin) ? (sf.zmin - pt[2]) : ((pt[2] > sf.zmax) ? (pt[2] - sf.zmax) : 0.0);
+      double d2;
+      if (dr <= 0.0 && dz == 0.0) {
+        double d_side = -dr;
+        double d_cap = std::min(pt[2] - sf.zmin, sf.zmax - pt[2]);
+        double dm = std::min(d_side, d_cap);
+        d2 = dm * dm;
+      } else {
+        double dr_out = std::max(0.0, dr);
+        d2 = dr_out * dr_out + dz * dz;
+      }
+      if (d2 < best_d2) best_d2 = d2;
+    } else if (sf.kind == AnalyticKind::REVOLUTION_Z) {
+      // Exact distance in 2D (R, Z) meridional plane!
+      for (const auto& fs : sf.segs) {
+        double ab_r = fs.r1 - fs.r0, ab_z = fs.z1 - fs.z0;
+        double ap_r = pr_xy - fs.r0, ap_z = pt[2] - fs.z0;
+        double ab2 = ab_r * ab_r + ab_z * ab_z;
+        double t = (ab2 > 1e-30) ? std::clamp((ap_r * ab_r + ap_z * ab_z) / ab2, 0.0, 1.0) : 0.0;
+        double dr = ap_r - t * ab_r, dz = ap_z - t * ab_z;
+        double d2 = dr * dr + dz * dz;
+        if (d2 < best_d2) best_d2 = d2;
+      }
+    }
+  }
+  return best_d2;
+}
+
+bool AnalyticScene::get_normal(
+    int32_t surf_idx, const double xyz[3], double normal_out[3], int32_t /*last_tri_id*/) const {
+  if (!is_distilled(surf_idx)) return false;
+  const auto& sf = surfs_[surf_idx];
+  if (sf.kind == AnalyticKind::SPHERE) {
+    double dx = xyz[0] - sf.cx, dy = xyz[1] - sf.cy, dz = xyz[2] - sf.cz;
+    double l = std::sqrt(dx * dx + dy * dy + dz * dz);
+    if (l > 1e-18) {
+      double inv = sf.sign_fwd / l;
+      normal_out[0] = dx * inv; normal_out[1] = dy * inv; normal_out[2] = dz * inv;
+      return true;
+    }
+  } else if (sf.kind == AnalyticKind::ZCYL) {
+    double dz_lo = std::abs(xyz[2] - sf.zmin);
+    double dz_hi = std::abs(xyz[2] - sf.zmax);
+    double dx = xyz[0] - sf.cx, dy = xyz[1] - sf.cy;
+    double r = std::sqrt(dx * dx + dy * dy);
+    double dr = std::abs(r - sf.r);
+    if (dz_lo < dr && dz_lo <= dz_hi) {
+      normal_out[0] = 0.0; normal_out[1] = 0.0; normal_out[2] = -sf.sign_fwd;
+      return true;
+    }
+    if (dz_hi < dr && dz_hi < dz_lo) {
+      normal_out[0] = 0.0; normal_out[1] = 0.0; normal_out[2] = sf.sign_fwd;
+      return true;
+    }
+    if (r > 1e-18) {
+      double inv = sf.sign_fwd / r;
+      normal_out[0] = dx * inv; normal_out[1] = dy * inv; normal_out[2] = 0.0;
+      return true;
+    }
+  } else if (sf.kind == AnalyticKind::REVOLUTION_Z) {
+    double pr = std::sqrt(xyz[0] * xyz[0] + xyz[1] * xyz[1]);
+    double best_d2 = INF_D;
+    int best_k = -1;
+    for (size_t k = 0; k < sf.segs.size(); ++k) {
+      const auto& fs = sf.segs[k];
+      double ab_r = fs.r1 - fs.r0, ab_z = fs.z1 - fs.z0;
+      double ap_r = pr - fs.r0, ap_z = xyz[2] - fs.z0;
+      double ab2 = ab_r * ab_r + ab_z * ab_z;
+      double t = (ab2 > 1e-30) ? std::clamp((ap_r * ab_r + ap_z * ab_z) / ab2, 0.0, 1.0) : 0.0;
+      double dr = ap_r - t * ab_r, dz = ap_z - t * ab_z;
+      double d2 = dr * dr + dz * dz;
+      if (d2 < best_d2) { best_d2 = d2; best_k = static_cast<int>(k); }
+    }
+    if (best_k >= 0) {
+      const auto& fs = sf.segs[best_k];
+      double inv_r = (pr > 1e-18) ? (1.0 / pr) : 0.0;
+      normal_out[0] = fs.nr * xyz[0] * inv_r;
+      normal_out[1] = fs.nr * xyz[1] * inv_r;
+      normal_out[2] = fs.nz;
+      return true;
+    }
+  }
+  return false;
+}
+
+double AnalyticScene::analytic_area(int32_t surf_idx) const {
+  if (!is_distilled(surf_idx)) return -1.0;
+  return surfs_[surf_idx].area;
+}
+
+double AnalyticScene::analytic_signed_volume(int32_t surf_idx) const {
+  if (!is_distilled(surf_idx)) return 0.0;
+  return surfs_[surf_idx].signed_vol;
+}
+
+size_t AnalyticScene::memory_bytes() const {
+  return sph_nodes_.size() * sizeof(ASDBVH8Node) + sph_packs_.size() * sizeof(SpherePack8) +
+         cyl_nodes_.size() * sizeof(ASDBVH8Node) + cyl_packs_.size() * sizeof(ZCylPack8) +
+         fr_nodes_.size() * sizeof(ASDBVH8Node) + fr_packs_.size() * sizeof(FrustumPack8) +
+         g_sph_nodes_.size() * sizeof(ASDBVH8Node) + g_sph_packs_.size() * sizeof(SpherePack8) +
+         g_cyl_nodes_.size() * sizeof(ASDBVH8Node) + g_cyl_packs_.size() * sizeof(ZCylPack8) +
+         g_fr_nodes_.size() * sizeof(ASDBVH8Node) + g_fr_packs_.size() * sizeof(FrustumPack8);
+}
+
+} // namespace aethermc

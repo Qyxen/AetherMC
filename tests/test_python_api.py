@@ -122,6 +122,73 @@ class TestAetherMCCore(unittest.TestCase):
             self.assertTrue(np.all(nexts == 1))
             self.assertTrue(np.all((dists > 4.8) & (dists <= 5.0001)))
 
+    def test_asd_analytic_quality_improvement(self):
+        """Aether-ASD eliminates chord-sagitta volume/area error & restores exact smooth normals."""
+        R = 5.0
+        v, t = _make_uv_sphere(0.0, 0.0, 0.0, R, n_lat=10, n_lon=16)
+        vols = [
+            aethermc.VolumeInfo(0, 1, "fuel"),
+            aethermc.VolumeInfo(1, 2, "void", is_implicit_complement=True),
+        ]
+        surfs = [aethermc.SurfaceInfo(0, 1, 0, 1)]
+        sids = np.zeros(len(t), dtype=np.int32)
+
+        exact_vol = (4.0 / 3.0) * np.pi * (R ** 3)
+        exact_area = 4.0 * np.pi * (R ** 2)
+
+        with (
+            aethermc.Engine.from_arrays(v, t, sids, vols, surfs, config=aethermc.Config(enable_analytic_surfaces=True)) as eng_asd,
+            aethermc.Engine.from_arrays(v, t, sids, vols, surfs, config=aethermc.Config(enable_analytic_surfaces=False)) as eng_fac,
+        ):
+            # Exact analytic volume & surface area vs polygonal chord deficit
+            self.assertAlmostEqual(eng_asd.measure_volume(0), exact_vol, places=9)
+            self.assertAlmostEqual(eng_asd.measure_area(0), exact_area, places=9)
+            self.assertLess(eng_fac.measure_volume(0), exact_vol * 0.98)
+            self.assertLess(eng_fac.measure_area(0), exact_area * 0.99)
+
+            # Exact ray distance = R and exact smooth outward normal = d in all directions
+            rng = np.random.default_rng(7)
+            dirs = rng.normal(size=(200, 3))
+            dirs /= np.linalg.norm(dirs, axis=1, keepdims=True)
+            for d in dirs:
+                h = eng_asd.ray_fire(0, [0.0, 0.0, 0.0], d)
+                self.assertAlmostEqual(h.dist, R, places=11)
+                nrm = eng_asd.get_normal(0, d * R, h.tri_id)
+                self.assertAlmostEqual(float(np.linalg.norm(nrm - d)), 0.0, places=11)
+
+    def test_quadpack8_ncbvh8_bitexact_faceted_parity(self):
+        """QuadPack8 + NC-BVH8 matches brute-force faceted traversal to 0 mismatches."""
+        v, t = _make_uv_sphere(0.0, 0.0, 0.0, 5.0, n_lat=18, n_lon=28)
+        vols = [
+            aethermc.VolumeInfo(0, 1, "pebble"),
+            aethermc.VolumeInfo(1, 2, "void", is_implicit_complement=True),
+        ]
+        surfs = [aethermc.SurfaceInfo(0, 1, 0, 1)]
+        sids = np.zeros(len(t), dtype=np.int32)
+
+        cfg_bvh = aethermc.Config(enable_analytic_surfaces=False, enable_csdf=False, enable_bvh8=True)
+        cfg_ref = aethermc.Config(enable_analytic_surfaces=False, enable_csdf=False, enable_bvh8=False)
+
+        with (
+            aethermc.Engine.from_arrays(v, t, sids, vols, surfs, config=cfg_bvh) as eng_bvh,
+            aethermc.Engine.from_arrays(v, t, sids, vols, surfs, config=cfg_ref) as eng_ref,
+        ):
+            rng = np.random.default_rng(42)
+            # Random interior points inside R=4.2
+            pts = rng.normal(size=(2000, 3))
+            pts /= np.linalg.norm(pts, axis=1, keepdims=True)
+            pts *= rng.uniform(0.0, 4.2, size=(2000, 1))
+            dirs = rng.normal(size=(2000, 3))
+            dirs /= np.linalg.norm(dirs, axis=1, keepdims=True)
+            vids = np.zeros(2000, dtype=np.int32)
+
+            d1, s1, n1, t1 = eng_bvh.ray_fire_batch(vids, pts, dirs)
+            d2, s2, n2, t2 = eng_ref.ray_fire_batch(vids, pts, dirs)
+            self.assertTrue(np.array_equal(s1, s2))
+            self.assertTrue(np.array_equal(n1, n2))
+            self.assertTrue(np.array_equal(t1, t2))
+            self.assertLess(float(np.max(np.abs(d1 - d2))), 1e-13)
+
 
 class TestAetherMCSTL(unittest.TestCase):
     def test_binary_ascii_stitching_and_graveyard(self):

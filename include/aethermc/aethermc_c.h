@@ -18,6 +18,7 @@ typedef struct AetherMCConfig {
   int32_t max_convex_planes;
   int32_t small_vol_tri_threshold;
   double neg_hit_tol;
+  int32_t enable_analytic_surfaces;
 } AetherMCConfig;
 
 typedef struct AetherMCRayHit {

@@ -20,6 +20,7 @@ AetherMCConfig aethermc_default_config(void) {
   c.max_convex_planes = d.max_convex_planes;
   c.small_vol_tri_threshold = d.small_vol_tri_threshold;
   c.neg_hit_tol = d.neg_hit_tol;
+  c.enable_analytic_surfaces = d.enable_analytic_surfaces ? 1 : 0;
   return c;
 }
 
@@ -33,6 +34,7 @@ AetherMCEngine* aethermc_create(const AetherMCConfig* cfg) {
     c.max_convex_planes = cfg->max_convex_planes;
     c.small_vol_tri_threshold = cfg->small_vol_tri_threshold;
     c.neg_hit_tol = cfg->neg_hit_tol;
+    c.enable_analytic_surfaces = cfg->enable_analytic_surfaces != 0;
   }
   return new AetherMCEngine(c);
 }

@@ -16,6 +16,7 @@ option(AETHERMC_ENABLE_HDF5 "Enable native C++ HDF5 .h5m loader (zero MOAB)" ON)
 
 add_library(aethermc SHARED
   src/aethermc.cpp
+  src/aethermc_asd.cpp
   src/aethermc_c.cpp
   src/aethermc_io.cpp
   src/aethermc_tetmesh.cpp
