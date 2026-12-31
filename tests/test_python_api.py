@@ -123,9 +123,9 @@ class TestAetherMCCore(unittest.TestCase):
             self.assertTrue(np.all((dists > 4.8) & (dists <= 5.0001)))
 
     def test_asd_analytic_quality_improvement(self):
-        """Aether-ASD eliminates chord-sagitta volume/area error & restores exact smooth normals."""
+        """Opt-in Aether-ASD eliminates chord-sagitta volume/area error & restores exact smooth normals."""
         R = 5.0
-        v, t = _make_uv_sphere(0.0, 0.0, 0.0, R, n_lat=10, n_lon=16)
+        v, t = _make_uv_sphere(0.0, 0.0, 0.0, R, n_lat=20, n_lon=32)
         vols = [
             aethermc.VolumeInfo(0, 1, "fuel"),
             aethermc.VolumeInfo(1, 2, "void", is_implicit_complement=True),
@@ -143,8 +143,8 @@ class TestAetherMCCore(unittest.TestCase):
             # Exact analytic volume & surface area vs polygonal chord deficit
             self.assertAlmostEqual(eng_asd.measure_volume(0), exact_vol, places=9)
             self.assertAlmostEqual(eng_asd.measure_area(0), exact_area, places=9)
-            self.assertLess(eng_fac.measure_volume(0), exact_vol * 0.98)
-            self.assertLess(eng_fac.measure_area(0), exact_area * 0.99)
+            self.assertLess(eng_fac.measure_volume(0), exact_vol * 0.995)
+            self.assertLess(eng_fac.measure_area(0), exact_area * 0.997)
 
             # Exact ray distance = R and exact smooth outward normal = d in all directions
             rng = np.random.default_rng(7)
@@ -155,6 +155,56 @@ class TestAetherMCCore(unittest.TestCase):
                 self.assertAlmostEqual(h.dist, R, places=11)
                 nrm = eng_asd.get_normal(0, d * R, h.tri_id)
                 self.assertAlmostEqual(float(np.linalg.norm(nrm - d)), 0.0, places=11)
+
+    def test_asd_default_off_and_rejects_faceted_polygons(self):
+        """ASD is off by default, and tightened gates reject hex/oct prisms and 16-seg tori even when enabled."""
+        self.assertFalse(aethermc.Config().enable_analytic_surfaces)
+
+        def make_prism(n_sides: int, r: float, h: float):
+            tris = []
+            ring = [(r * np.cos(2 * np.pi * k / n_sides), r * np.sin(2 * np.pi * k / n_sides)) for k in range(n_sides)]
+            for k in range(n_sides):
+                (x0, y0), (x1, y1) = ring[k], ring[(k + 1) % n_sides]
+                a, b, c, d = (x0, y0, 0.0), (x1, y1, 0.0), (x1, y1, h), (x0, y0, h)
+                tris += [(a, b, c), (a, c, d), ((0.0, 0.0, 0.0), b, a), ((0.0, 0.0, h), d, c)]
+            exact_v = 0.5 * n_sides * r * r * np.sin(2 * np.pi / n_sides) * h
+            return np.array(tris, dtype=np.float64), float(exact_v)
+
+        def make_torus(n_tor: int, n_pol: int, R0: float = 620.0, a: float = 200.0):
+            tris = []
+            def pt(i, j):
+                phi = 2 * np.pi * (i % n_tor) / n_tor
+                th = 2 * np.pi * (j % n_pol) / n_pol
+                R = R0 + a * np.cos(th)
+                return (R * np.cos(phi), R * np.sin(phi), a * np.sin(th))
+            for i in range(n_tor):
+                for j in range(n_pol):
+                    v00, v10, v11, v01 = pt(i, j), pt(i + 1, j), pt(i + 1, j + 1), pt(i, j + 1)
+                    tris += [(v00, v10, v11), (v00, v11, v01)]
+            arr = np.array(tris, dtype=np.float64)
+            v0, v1, v2 = arr[:, 0], arr[:, 1], arr[:, 2]
+            exact_v = abs(float(np.sum(np.einsum("ij,ij->i", v0, np.cross(v1, v2))) / 6.0))
+            return arr, exact_v
+
+        cases = [
+            ("hex_prism", *make_prism(6, 10.0, 400.0)),
+            ("oct_prism", *make_prism(8, 10.0, 60.0)),
+            ("torus_16seg", *make_torus(16, 32)),
+        ]
+        with tempfile.TemporaryDirectory() as td:
+            for name, tris, exact_v in cases:
+                p = Path(td) / f"{name}.stl"
+                n = len(tris)
+                aethermc.write_stl_binary(p, tris.reshape(-1, 3), np.arange(3 * n, dtype=np.int32).reshape(n, 3))
+                for cfg in (aethermc.Config(), aethermc.Config(enable_analytic_surfaces=True)):
+                    with aethermc.from_stl(p, config=cfg) as eng:
+                        rel_err = abs(eng.measure_volume(0) - exact_v) / exact_v
+                        self.assertLess(
+                            rel_err,
+                            1e-5,
+                            f"{name} volume altered with enable_analytic_surfaces={cfg.enable_analytic_surfaces}: "
+                            f"got {eng.measure_volume(0)}, expected {exact_v}",
+                        )
 
     def test_quadpack8_ncbvh8_bitexact_faceted_parity(self):
         """QuadPack8 + NC-BVH8 matches brute-force faceted traversal to 0 mismatches."""
