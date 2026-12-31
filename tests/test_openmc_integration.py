@@ -709,6 +709,37 @@ print('PY_OK', u.material_names, u.bounding_box)
             print(f"  [Tokamak .h5m] TBR={tbr:.5f}+/-{tbr_err:.5f} | {rate:.0f} p/s")
             self.assertAlmostEqual(tbr, 0.82247, delta=0.015)
 
+    def test_amc_metadata_multi_volume(self):
+        import importlib.util
+        import aethermc
+
+        aether_py = REPO_ROOT / "integrations" / "openmc" / "python" / "openmc" / "aether.py"
+        spec = importlib.util.spec_from_file_location("openmc._aether_test", aether_py)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+
+        with tempfile.TemporaryDirectory() as td:
+            p = Path(td) / "multi.amc"
+            verts = np.array([[0, 0, 0], [2, 0, 0], [0, 3, 0], [0, 0, 4]], dtype=np.float64)
+            tris = np.array([[0, 1, 2]], dtype=np.int32)
+            tsurf = np.array([0], dtype=np.int32)
+            vols = [
+                aethermc.VolumeInfo(0, 1, "fuel"),
+                aethermc.VolumeInfo(1, 2, "clad"),
+                aethermc.VolumeInfo(2, 3, "water"),
+                aethermc.VolumeInfo(3, 4, "graveyard", is_graveyard=True),
+                aethermc.VolumeInfo(4, 5, "void", is_implicit_complement=True),
+            ]
+            surfs = [aethermc.SurfaceInfo(0, 1, 0, 1)]
+            aethermc.save_amc(p, verts, tris, tsurf, vols, surfs)
+
+            bbox, mats, n_vols, n_surfs = mod._read_amc_metadata(p, length_multiplier=2.0)
+            np.testing.assert_allclose(bbox.lower_left, [0.0, 0.0, 0.0])
+            np.testing.assert_allclose(bbox.upper_right, [4.0, 6.0, 8.0])
+            self.assertEqual(n_vols, 5)
+            self.assertEqual(n_surfs, 1)
+            self.assertEqual(mats, ["clad", "fuel", "water"])
+
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(add_help=False)
