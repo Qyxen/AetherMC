@@ -27,7 +27,7 @@ class Config:
     max_convex_planes: int = 48
     small_vol_tri_threshold: int = 16
     neg_hit_tol: float = 1e-11
-    enable_analytic_surfaces: bool = True
+    enable_analytic_surfaces: bool = False
 
     def to_c(self) -> CConfig:
         return CConfig(

@@ -384,6 +384,7 @@ AnalyticSurf distill_single_surface(
   std::unordered_set<int32_t> vset;
   double lo[3] = {INF_D, INF_D, INF_D}, hi[3] = {-INF_D, -INF_D, -INF_D};
   double mesh_area = 0.0;
+  double mesh_signed_vol = 0.0;
   for (int32_t ti : tris) {
     const double* p0 = &mi.vertices[3 * mi.triangles[3 * ti + 0]];
     const double* p1 = &mi.vertices[3 * mi.triangles[3 * ti + 1]];
@@ -394,6 +395,7 @@ AnalyticSurf distill_single_surface(
     double cy = e1[2] * e2[0] - e1[0] * e2[2];
     double cz = e1[0] * e2[1] - e1[1] * e2[0];
     mesh_area += 0.5 * std::sqrt(cx * cx + cy * cy + cz * cz);
+    mesh_signed_vol += (p0[0] * cx + p0[1] * cy + p0[2] * cz) / 6.0;
     for (int k = 0; k < 3; ++k) {
       int32_t vi = mi.triangles[3 * ti + k];
       if (vset.insert(vi).second) {
@@ -409,6 +411,12 @@ AnalyticSurf distill_single_surface(
                           (hi[2] - lo[2]) * (hi[2] - lo[2]));
   if (diag <= 1e-12) return as;
   double tol = rel_tol * diag;
+  double mesh_vol_abs = std::abs(mesh_signed_vol);
+  // Strict parity gates prevent intentionally faceted polygons (e.g. hex/oct prisms,
+  // coarse segmented tori) from being replaced by analytic primitives.
+  constexpr double kMaxAreaRelErr = 0.015;
+  constexpr double kMaxVolRelErr = 0.015;
+  constexpr double kMinNormalCos = 0.99; // ~8.1 deg max facet-to-analytic normal deviation
 
   // 1) EXACT SPHERE
   {
@@ -435,7 +443,10 @@ AnalyticSurf distill_single_surface(
           if (dr > max_res) max_res = dr;
         }
         double a_ana = 4.0 * PI * R * R;
-        if (max_res <= rel_tol * R && std::abs(mesh_area - a_ana) <= 0.05 * a_ana) {
+        double v_ana = (4.0 / 3.0) * PI * R * R * R;
+        if (max_res <= rel_tol * R &&
+            std::abs(mesh_area - a_ana) <= kMaxAreaRelErr * a_ana &&
+            std::abs(mesh_vol_abs - v_ana) <= kMaxVolRelErr * v_ana) {
           double dot_sum = 0.0;
           bool norm_ok = true;
           for (int32_t ti : tris) {
@@ -455,7 +466,7 @@ AnalyticSurf distill_single_surface(
             double ml = std::sqrt(mx * mx + my * my + mz * mz);
             if (ml <= 1e-18) continue;
             double d = (nx * mx + ny * my + nz * mz) / (nl * ml);
-            if (dot_sum != 0.0 && d * dot_sum < 0.0) { norm_ok = false; break; }
+            if (std::abs(d) < kMinNormalCos || (dot_sum != 0.0 && d * dot_sum < 0.0)) { norm_ok = false; break; }
             dot_sum += d;
           }
           if (norm_ok && std::abs(dot_sum) > 0.5) {
@@ -520,7 +531,10 @@ AnalyticSurf distill_single_surface(
           }
           double H = hi[2] - lo[2];
           double a_ana = 2.0 * PI * R * H + 2.0 * PI * R * R;
-          if (max_res <= rel_tol * R && H > 1e-6 && std::abs(mesh_area - a_ana) <= 0.05 * a_ana) {
+          double v_ana = PI * R * R * H;
+          if (max_res <= rel_tol * R && H > 1e-6 &&
+              std::abs(mesh_area - a_ana) <= kMaxAreaRelErr * a_ana &&
+              std::abs(mesh_vol_abs - v_ana) <= kMaxVolRelErr * v_ana) {
             double dot_sum = 0.0;
             bool norm_ok = true;
             for (int32_t ti : tris) {
@@ -545,7 +559,7 @@ AnalyticSurf distill_single_surface(
                 if (ml <= 1e-18) continue;
                 d = (nx * mx + ny * my) / (nl * ml);
               }
-              if (dot_sum != 0.0 && d * dot_sum < 0.0) { norm_ok = false; break; }
+              if (std::abs(d) < kMinNormalCos || (dot_sum != 0.0 && d * dot_sum < 0.0)) { norm_ok = false; break; }
               dot_sum += d;
             }
             if (norm_ok && std::abs(dot_sum) > 0.5) {
@@ -657,7 +671,10 @@ AnalyticSurf distill_single_surface(
         zmin_all = std::min(zmin_all, fs.zmin); zmax_all = std::max(zmax_all, fs.zmax);
         segs.push_back(fs);
       }
-      if (max_rz_res <= tol && std::abs(mesh_area - a_ana) <= 0.05 * a_ana && !segs.empty()) {
+      double v_ana_abs = std::abs(v_ana);
+      if (max_rz_res <= tol && !segs.empty() &&
+          std::abs(mesh_area - a_ana) <= kMaxAreaRelErr * a_ana &&
+          std::abs(mesh_vol_abs - v_ana_abs) <= kMaxVolRelErr * v_ana_abs) {
         as.kind = AnalyticKind::REVOLUTION_Z;
         as.segs = std::move(segs);
         as.area = a_ana;
