@@ -463,8 +463,8 @@ bool load_h5m(const std::string& filename, MeshInput& out, double length_multipl
     if (nit == name_lists.end()) continue;
     get_members(kv.first, members);
     for (const auto& gname : nit->second) {
-      std::string gl = to_lower_str(gname);
-      if (gl.find("graveyard") != std::string::npos) {
+      std::string gl = to_lower_str(trim_str(gname));
+      if (gl == "graveyard") {
         for (uint64_t m : members) {
           vol_is_graveyard.insert(m);
           vol_material[m] = "graveyard";
@@ -473,9 +473,14 @@ bool load_h5m(const std::string& filename, MeshInput& out, double length_multipl
         std::string mat = trim_str(gname.substr(4));
         size_t slash = mat.find('/');
         if (slash != std::string::npos) mat = trim_str(mat.substr(0, slash));
+        bool is_gy_mat = (to_lower_str(mat) == "graveyard");
         for (uint64_t m : members) {
-          if (vol_material.find(m) == vol_material.end()) vol_material[m] = mat;
-          if (to_lower_str(mat) == "graveyard") vol_is_graveyard.insert(m);
+          if (is_gy_mat) {
+            vol_is_graveyard.insert(m);
+            vol_material[m] = "graveyard";
+          } else if (vol_material.find(m) == vol_material.end()) {
+            vol_material[m] = mat;
+          }
         }
       } else if (gl.rfind("boundary:", 0) == 0 || gl.rfind("bc:", 0) == 0) {
         size_t col = gl.find(':');

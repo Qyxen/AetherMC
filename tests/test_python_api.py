@@ -497,6 +497,93 @@ class TestAetherMCH5M(unittest.TestCase):
                     finally:
                         lib.aethermc_destroy(eng)
 
+    def test_h5m_graveyard_exact_match(self):
+        import ctypes
+        import h5py
+
+        lib_path = Path(__file__).resolve().parent.parent / "build" / "libaethermc.so"
+        with tempfile.TemporaryDirectory() as td:
+            p = Path(td) / "gy_match.h5m"
+            v, t = _make_box(-1.0, 1.0, -1.0, 1.0, -1.0, 1.0)
+            # sets: 21=vol1 (mat:not_graveyard), 22=vol2 (mat:Graveyard), 23=surf1 (between 21 and 22),
+            #       24=surf2 (on 21 only, no graveyard), 25=group(mat:not_graveyard)->[21], 26=group(mat:Graveyard)->[22]
+            with h5py.File(p, "w") as f:
+                tstt = f.create_group("tstt")
+                ds_c = tstt.create_dataset("nodes/coordinates", data=v)
+                ds_c.attrs["start_id"] = np.uint64(1)
+                ds_t = tstt.create_dataset("elements/Tri3/connectivity", data=(t.astype(np.uint64) + 1))
+                ds_t.attrs["start_id"] = np.uint64(9)
+
+                contents = np.concatenate([
+                    np.arange(9, 21, dtype=np.uint64),
+                    np.arange(9, 21, dtype=np.uint64),
+                    np.array([21, 22], dtype=np.uint64),
+                ])
+                s_list = np.array([
+                    [-1, -1, -1, 0],  # 21 vol1
+                    [-1, -1, -1, 0],  # 22 vol2
+                    [11, -1, -1, 0],  # 23 surf1
+                    [23, -1, -1, 0],  # 24 surf2
+                    [24, -1, -1, 0],  # 25 grp not_graveyard
+                    [25, -1, -1, 0],  # 26 grp Graveyard
+                ], dtype=np.int64)
+                ds_l = tstt.create_dataset("sets/list", data=s_list)
+                ds_l.attrs["start_id"] = np.uint64(21)
+                tstt.create_dataset("sets/contents", data=contents)
+
+                tstt.create_dataset("tags/GEOM_DIMENSION/id_list", data=np.array([21, 22, 23, 24], dtype=np.uint64))
+                tstt.create_dataset("tags/GEOM_DIMENSION/values", data=np.array([3, 3, 2, 2], dtype=np.int32))
+                tstt.create_dataset("tags/GLOBAL_ID/id_list", data=np.array([21, 22, 23, 24], dtype=np.uint64))
+                tstt.create_dataset("tags/GLOBAL_ID/values", data=np.array([1, 2, 1, 2], dtype=np.int32))
+                tstt.create_dataset("tags/CATEGORY/id_list", data=np.array([21, 22, 23, 24, 25, 26], dtype=np.uint64))
+                tstt.create_dataset("tags/CATEGORY/values", data=np.array(
+                    [b"Volume", b"Volume", b"Surface", b"Surface", b"Group", b"Group"], dtype="S32"
+                ))
+                tstt.create_dataset("tags/NAME/id_list", data=np.array([25, 26], dtype=np.uint64))
+                tstt.create_dataset("tags/NAME/values", data=np.array([b"mat:not_graveyard", b"mat:Graveyard"], dtype="S32"))
+                tstt.create_dataset("tags/GEOM_SENSE_2/id_list", data=np.array([23, 24], dtype=np.uint64))
+                dt_s2 = h5py.h5t.array_create(h5py.h5t.STD_U64LE, (2,))
+                sp_s2 = h5py.h5s.create_simple((2,))
+                gid_s2 = h5py.h5g.open(f.id, b"tstt/tags/GEOM_SENSE_2")
+                ds_s2 = h5py.h5d.create(gid_s2, b"values", dt_s2, sp_s2)
+                ds_s2.write(h5py.h5s.ALL, h5py.h5s.ALL, np.array([[21, 22], [21, 0]], dtype=np.uint64), mtype=dt_s2)
+                ds_s2.close()
+                gid_s2.close()
+
+            _, _, _, vols, surfs = aethermc.load_h5m_arrays(p)
+            self.assertEqual(vols[0].material, "not_graveyard")
+            self.assertFalse(vols[0].is_graveyard)
+            self.assertEqual(vols[1].material, "graveyard")
+            self.assertTrue(vols[1].is_graveyard)
+            self.assertEqual(surfs[0].boundary_condition, aethermc.BoundaryCondition.VACUUM)
+            self.assertEqual(surfs[1].boundary_condition, aethermc.BoundaryCondition.TRANSMISSION)
+
+            if lib_path.exists():
+                lib = ctypes.CDLL(str(lib_path))
+                lib.aethermc_create.argtypes = [ctypes.c_void_p]
+                lib.aethermc_create.restype = ctypes.c_void_p
+                lib.aethermc_destroy.argtypes = [ctypes.c_void_p]
+                lib.aethermc_load_file.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_double]
+                lib.aethermc_load_file.restype = ctypes.c_int32
+                lib.aethermc_volume_material.argtypes = [ctypes.c_void_p, ctypes.c_int32]
+                lib.aethermc_volume_material.restype = ctypes.c_char_p
+                lib.aethermc_volume_is_graveyard.argtypes = [ctypes.c_void_p, ctypes.c_int32]
+                lib.aethermc_volume_is_graveyard.restype = ctypes.c_int32
+                lib.aethermc_surface_bc.argtypes = [ctypes.c_void_p, ctypes.c_int32]
+                lib.aethermc_surface_bc.restype = ctypes.c_uint8
+
+                eng = lib.aethermc_create(None)
+                try:
+                    if lib.aethermc_load_file(eng, str(p).encode(), 1.0) == 1:
+                        self.assertEqual(lib.aethermc_volume_material(eng, 0).decode(), "not_graveyard")
+                        self.assertEqual(lib.aethermc_volume_is_graveyard(eng, 0), 0)
+                        self.assertEqual(lib.aethermc_volume_material(eng, 1).decode(), "graveyard")
+                        self.assertEqual(lib.aethermc_volume_is_graveyard(eng, 1), 1)
+                        self.assertEqual(lib.aethermc_surface_bc(eng, 0), int(aethermc.BoundaryCondition.VACUUM))
+                        self.assertEqual(lib.aethermc_surface_bc(eng, 1), int(aethermc.BoundaryCondition.TRANSMISSION))
+                finally:
+                    lib.aethermc_destroy(eng)
+
 
 class TestAetherMCTetMesh(unittest.TestCase):
     def test_box_tetmesh_and_exact_track_conservation(self):

@@ -146,8 +146,8 @@ def load_h5m_arrays(
                 continue
             members = get_set_members(h)
             for gname in gnames:
-                gname_low = gname.lower()
-                if "graveyard" in gname_low:
+                gname_low = gname.strip().lower()
+                if gname_low == "graveyard":
                     for m in members:
                         mh = int(m)
                         vol_is_graveyard.add(mh)
@@ -156,12 +156,14 @@ def load_h5m_arrays(
                     mat = gname[4:].strip()
                     if "/" in mat:
                         mat = mat.split("/", 1)[0].strip()
+                    is_gy_mat = mat.lower() == "graveyard"
                     for m in members:
                         mh = int(m)
-                        if mh not in vol_material:
-                            vol_material[mh] = mat
-                        if mat.lower() == "graveyard":
+                        if is_gy_mat:
                             vol_is_graveyard.add(mh)
+                            vol_material[mh] = "graveyard"
+                        elif mh not in vol_material:
+                            vol_material[mh] = mat
                 elif gname_low.startswith("boundary:") or gname_low.startswith("bc:"):
                     bc_str = gname.split(":", 1)[1].strip().lower()
                     if bc_str.startswith("vac"):
