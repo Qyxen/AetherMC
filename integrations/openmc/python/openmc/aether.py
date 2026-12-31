@@ -33,7 +33,7 @@ def _read_amc_metadata(filename: Path, length_multiplier: float = 1.0):
 
         materials = []
         for _ in range(n_vols):
-            _gid, _is_ic, _is_gy, mat_len = struct.unpack('<iBBH', f.read(8))
+            _gid, _is_ic, _is_gy, mat_len = struct.unpack('<iBBI', f.read(10))
             mat_name = f.read(mat_len).decode('utf-8', errors='replace').strip()
             if mat_name and mat_name.lower() not in ('void', 'vacuum', 'graveyard'):
                 materials.append(mat_name)
