@@ -189,6 +189,78 @@ class TestAetherMCCore(unittest.TestCase):
             self.assertTrue(np.array_equal(t1, t2))
             self.assertLess(float(np.max(np.abs(d1 - d2))), 1e-13)
 
+    def test_normal_cone_grazing_rays_no_misses(self):
+        """Near-tangent exiting rays on curved paired quads must never be culled by NC-BVH8."""
+        def make_icosphere(sub: int, r: float):
+            p = (1.0 + np.sqrt(5.0)) / 2.0
+            v = [
+                np.array(x, dtype=np.float64)
+                for x in [
+                    (-1, p, 0), (1, p, 0), (-1, -p, 0), (1, -p, 0),
+                    (0, -1, p), (0, 1, p), (0, -1, -p), (0, 1, -p),
+                    (p, 0, -1), (p, 0, 1), (-p, 0, -1), (-p, 0, 1),
+                ]
+            ]
+            v = [x / np.linalg.norm(x) for x in v]
+            f = [
+                (0, 11, 5), (0, 5, 1), (0, 1, 7), (0, 7, 10), (0, 10, 11),
+                (1, 5, 9), (5, 11, 4), (11, 10, 2), (10, 7, 6), (7, 1, 8),
+                (3, 9, 4), (3, 4, 2), (3, 2, 6), (3, 6, 8), (3, 8, 9),
+                (4, 9, 5), (2, 4, 11), (6, 2, 10), (8, 6, 7), (9, 8, 1),
+            ]
+            for _ in range(sub):
+                cache, nf = {}, []
+                def mid(a: int, b: int) -> int:
+                    k = (min(a, b), max(a, b))
+                    if k not in cache:
+                        m = v[a] + v[b]
+                        v.append(m / np.linalg.norm(m))
+                        cache[k] = len(v) - 1
+                    return cache[k]
+                for a, b, c in f:
+                    ab, bc, ca = mid(a, b), mid(b, c), mid(c, a)
+                    nf.extend([(a, ab, ca), (b, bc, ab), (c, ca, bc), (ab, bc, ca)])
+                f = nf
+            return np.asarray(v, dtype=np.float64) * r, np.asarray(f, dtype=np.int32)
+
+        cfg_bvh = aethermc.Config(enable_analytic_surfaces=False, enable_csdf=False, enable_bvh8=True)
+        cfg_ref = aethermc.Config(enable_analytic_surfaces=False, enable_csdf=False, enable_bvh8=False)
+        vols = [
+            aethermc.VolumeInfo(0, 1, "fuel"),
+            aethermc.VolumeInfo(1, 2, "void", is_implicit_complement=True),
+        ]
+        surfs = [aethermc.SurfaceInfo(0, 1, 0, 1)]
+
+        for sub in (3, 4):
+            verts, tris = make_icosphere(sub=sub, r=100.0)
+            sids = np.zeros(len(tris), dtype=np.int32)
+            p0, p1, p2 = verts[tris[:, 0]], verts[tris[:, 1]], verts[tris[:, 2]]
+            cens = (p0 + p1 + p2) / 3.0
+            nrms = np.cross(p1 - p0, p2 - p0)
+            nrms /= np.linalg.norm(nrms, axis=1, keepdims=True)
+            t1 = p1 - p0
+            t1 /= np.linalg.norm(t1, axis=1, keepdims=True)
+            t2 = np.cross(nrms, t1)
+
+            orgs_l, dirs_l = [], []
+            for eps_deg in (0.02, 0.08, 0.2, 0.5):
+                se, ce = np.sin(np.deg2rad(eps_deg)), np.cos(np.deg2rad(eps_deg))
+                for az in np.linspace(0.0, 2.0 * np.pi, 18, endpoint=False):
+                    dirs_l.append(ce * (np.cos(az) * t1 + np.sin(az) * t2) + se * nrms)
+                    orgs_l.append(cens - 0.002 * nrms)
+            orgs = np.vstack(orgs_l)
+            dirs = np.vstack(dirs_l)
+            vids = np.zeros(len(orgs), dtype=np.int32)
+
+            with (
+                aethermc.Engine.from_arrays(verts, tris, sids, vols, surfs, config=cfg_bvh) as eng_bvh,
+                aethermc.Engine.from_arrays(verts, tris, sids, vols, surfs, config=cfg_ref) as eng_ref,
+            ):
+                d_bvh, s_bvh, _, _ = eng_bvh.ray_fire_batch(vids, orgs, dirs)
+                d_ref, s_ref, _, _ = eng_ref.ray_fire_batch(vids, orgs, dirs)
+                self.assertTrue(np.array_equal(s_bvh, s_ref), f"Surface mismatch on sub={sub}")
+                self.assertLess(float(np.max(np.abs(d_bvh - d_ref))), 1e-10, f"Distance mismatch on sub={sub}")
+
 
 class TestAetherMCSTL(unittest.TestCase):
     def test_binary_ascii_stitching_and_graveyard(self):
