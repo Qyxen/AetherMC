@@ -141,7 +141,9 @@ struct TriBuildInfo {
   AABB64 bbox;
   double centroid[3];
   double normal[3] = {0.0, 0.0, 0.0};
+  double normal2[3] = {0.0, 0.0, 0.0};
   bool valid_normal = false;
+  bool has_normal2 = false;
   int32_t orig_idx;
 };
 
@@ -332,6 +334,11 @@ static int32_t collapse_to_bvh8(
         sx += infos[i].normal[0];
         sy += infos[i].normal[1];
         sz += infos[i].normal[2];
+        if (infos[i].has_normal2) {
+          sx += infos[i].normal2[0];
+          sy += infos[i].normal2[1];
+          sz += infos[i].normal2[2];
+        }
       }
       double slen = std::sqrt(sx * sx + sy * sy + sz * sz);
       if (all_valid && slen > 1e-9) {
@@ -349,6 +356,10 @@ static int32_t collapse_to_bvh8(
           for (int32_t i = cn.span_first; i < cn.span_first + cn.span_count; ++i) {
             double c = infos[i].normal[0] * qhx + infos[i].normal[1] * qhy + infos[i].normal[2] * qhz;
             if (c < min_cos) min_cos = c;
+            if (infos[i].has_normal2) {
+              double c2 = infos[i].normal2[0] * qhx + infos[i].normal2[1] * qhy + infos[i].normal2[2] * qhz;
+              if (c2 < min_cos) min_cos = c2;
+            }
           }
           if (min_cos > 0.02) {
             double sin_theta = std::sqrt(std::max(0.0, 1.0 - min_cos * min_cos));
@@ -1234,18 +1245,15 @@ void Engine::build_single_volume(
         infos[i].centroid[a] = 0.5 * (infos[i].bbox.min[a] + infos[i].bbox.max[a]);
       }
       if (q.valid_n1 && (q.tri_id2 < 0 || q.valid_n2)) {
-        double nx = q.n1[0] + (q.tri_id2 >= 0 ? q.n2[0] : 0.0);
-        double ny = q.n1[1] + (q.tri_id2 >= 0 ? q.n2[1] : 0.0);
-        double nz = q.n1[2] + (q.tri_id2 >= 0 ? q.n2[2] : 0.0);
-        double nl = std::sqrt(nx * nx + ny * ny + nz * nz);
-        if (nl > 1e-18) {
-          infos[i].normal[0] = nx / nl;
-          infos[i].normal[1] = ny / nl;
-          infos[i].normal[2] = nz / nl;
-          // Only valid for single-normal cone if both halves agree closely; otherwise conservative disable
-          bool agree = (q.tri_id2 < 0) ||
-                       (q.n1[0] * q.n2[0] + q.n1[1] * q.n2[1] + q.n1[2] * q.n2[2] > 0.995);
-          infos[i].valid_normal = agree;
+        infos[i].normal[0] = q.n1[0];
+        infos[i].normal[1] = q.n1[1];
+        infos[i].normal[2] = q.n1[2];
+        infos[i].valid_normal = true;
+        if (q.tri_id2 >= 0) {
+          infos[i].normal2[0] = q.n2[0];
+          infos[i].normal2[1] = q.n2[1];
+          infos[i].normal2[2] = q.n2[2];
+          infos[i].has_normal2 = true;
         }
       }
     }
