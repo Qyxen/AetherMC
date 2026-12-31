@@ -549,8 +549,10 @@ bool load_h5m(const std::string& filename, MeshInput& out, double length_multipl
     max_gid = std::max(max_gid, gid);
     VolumeMeta vm;
     vm.global_id = gid;
-    vm.material = vol_material.count(vh) ? vol_material[vh] : "void";
     vm.is_implicit_complement = (vh == ic_handle);
+    vm.material = vol_material.count(vh)
+        ? vol_material[vh]
+        : (vm.is_implicit_complement ? "void" : "");
     vm.is_graveyard = (vol_is_graveyard.count(vh) > 0);
     if (vm.is_implicit_complement) ic_idx = static_cast<int32_t>(i);
     out.volumes.push_back(std::move(vm));

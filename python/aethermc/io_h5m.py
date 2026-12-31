@@ -212,7 +212,7 @@ def load_h5m_arrays(
                 VolumeInfo(
                     vol_idx=i,
                     global_id=int(global_id.get(vh, i + 1)),
-                    material=vol_material.get(vh, "void"),
+                    material=vol_material.get(vh, ""),
                     is_implicit_complement=False,
                     is_graveyard=(vh in vol_is_graveyard),
                 )
@@ -233,7 +233,7 @@ def load_h5m_arrays(
                 VolumeInfo(
                     vol_idx=i,
                     global_id=int(global_id.get(vh, i + 1)),
-                    material=vol_material.get(vh, "void"),
+                    material=vol_material.get(vh, "void" if vh == ic_handle else ""),
                     is_implicit_complement=(vh == ic_handle),
                     is_graveyard=(vh in vol_is_graveyard),
                 )
