@@ -206,6 +206,56 @@ class TestAetherMCCore(unittest.TestCase):
                             f"got {eng.measure_volume(0)}, expected {exact_v}",
                         )
 
+    def test_asd_clearance_prevents_rod_tube_overlap(self):
+        """ASD must reject distillation when chord expansion would bulge into a close faceted neighbour."""
+        def make_cyl_surf(n_sides: int, r: float, h: float):
+            verts = []
+            for z in (0.0, h):
+                for k in range(n_sides):
+                    ang = 2.0 * np.pi * k / n_sides
+                    verts.append([r * np.cos(ang), r * np.sin(ang), z])
+            b_ctr = len(verts)
+            verts.append([0.0, 0.0, 0.0])
+            t_ctr = len(verts)
+            verts.append([0.0, 0.0, h])
+            tris = []
+            for k in range(n_sides):
+                kn = (k + 1) % n_sides
+                b0, b1 = k, kn
+                t0, t1 = n_sides + k, n_sides + kn
+                tris.extend([[b0, b1, t1], [b0, t1, t0], [b_ctr, b1, b0], [t_ctr, t0, t1]])
+            return np.asarray(verts, dtype=np.float64), np.asarray(tris, dtype=np.int32)
+
+        n = 48
+        vr, tr = make_cyl_surf(n, 1.0, 10.0)
+        vt, tt = make_cyl_surf(n, 1.002, 10.0)
+        vt[0, 0] += 0.05  # keep outer tube faceted while inner rod tries to distill
+
+        verts = np.vstack([vr, vt])
+        tris = np.vstack([tr, tt + len(vr)])
+        sids = np.concatenate([np.zeros(len(tr), dtype=np.int32), np.ones(len(tt), dtype=np.int32)])
+        vols = [
+            aethermc.VolumeInfo(0, 1, "rod"),
+            aethermc.VolumeInfo(1, 2, "gap"),
+            aethermc.VolumeInfo(2, 3, "void", is_implicit_complement=True),
+        ]
+        surfs = [aethermc.SurfaceInfo(0, 1, 0, 1), aethermc.SurfaceInfo(1, 2, 1, 2)]
+
+        ang = np.linspace(0.0, 2.0 * np.pi, 10000, endpoint=False)
+        orgs = np.column_stack([np.zeros_like(ang), np.zeros_like(ang), np.full_like(ang, 5.0)])
+        dirs = np.column_stack([np.cos(ang), np.sin(ang), np.zeros_like(ang)])
+        v0 = np.zeros(len(ang), dtype=np.int32)
+
+        cfg = aethermc.Config(enable_analytic_surfaces=True, enable_csdf=False)
+        with aethermc.Engine.from_arrays(verts, tris, sids, vols, surfs, config=cfg) as eng:
+            d_rod, _, next_v, _ = eng.ray_fire_batch(v0, orgs, dirs)
+            hit_pts = orgs + d_rod[:, None] * dirs
+            _, s_gap, _, _ = eng.ray_fire_batch(next_v, hit_pts, dirs)
+            self.assertEqual(int(np.sum(s_gap < 0)), 0)
+            # Inner rod must have fallen back to exact faceted volume (not pi*1^2*10)
+            faceted_v = 0.5 * n * (1.0 ** 2) * np.sin(2.0 * np.pi / n) * 10.0
+            self.assertAlmostEqual(eng.measure_volume(0), faceted_v, places=8)
+
     def test_quadpack8_ncbvh8_bitexact_faceted_parity(self):
         """QuadPack8 + NC-BVH8 matches brute-force faceted traversal to 0 mismatches."""
         v, t = _make_uv_sphere(0.0, 0.0, 0.0, 5.0, n_lat=18, n_lon=28)
