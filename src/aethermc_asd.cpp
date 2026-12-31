@@ -1042,6 +1042,185 @@ bool AnalyticScene::distill(const MeshInput& input, double rel_tol) {
       d_tris += static_cast<int64_t>(surf_tris[s].size());
     }
   }
+  // Cross-surface clearance guard: reject any distilled surface whose analytic
+  // chord-sagitta expansion could touch or bulge through a neighbouring surface
+  // sharing the same volume (prevents introducing artificial overlaps).
+  if (d_surfs > 0) {
+    struct SurfBox { double lo[3], hi[3]; bool valid = false; };
+    std::vector<SurfBox> sbox(ns);
+    std::vector<std::vector<int32_t>> vol_surfs(nv);
+    for (int32_t s = 0; s < ns; ++s) {
+      if (input.surfaces[s].fwd_vol_idx >= 0 && input.surfaces[s].fwd_vol_idx < nv)
+        vol_surfs[input.surfaces[s].fwd_vol_idx].push_back(s);
+      if (input.surfaces[s].bwd_vol_idx >= 0 && input.surfaces[s].bwd_vol_idx < nv &&
+          input.surfaces[s].bwd_vol_idx != input.surfaces[s].fwd_vol_idx)
+        vol_surfs[input.surfaces[s].bwd_vol_idx].push_back(s);
+      if (surf_tris[s].empty()) continue;
+      SurfBox sb{{INF_D, INF_D, INF_D}, {-INF_D, -INF_D, -INF_D}, true};
+      for (int32_t ti : surf_tris[s]) {
+        for (int k = 0; k < 3; ++k) {
+          const double* p = &input.vertices[3 * input.triangles[3 * ti + k]];
+          for (int a = 0; a < 3; ++a) {
+            sb.lo[a] = std::min(sb.lo[a], p[a]);
+            sb.hi[a] = std::max(sb.hi[a], p[a]);
+          }
+        }
+      }
+      sbox[s] = sb;
+    }
+
+    auto boxes_overlap = [](const double a_lo[3], const double a_hi[3],
+                            const double b_lo[3], const double b_hi[3], double pad) -> bool {
+      return (a_lo[0] - pad <= b_hi[0] && a_hi[0] + pad >= b_lo[0] &&
+              a_lo[1] - pad <= b_hi[1] && a_hi[1] + pad >= b_lo[1] &&
+              a_lo[2] - pad <= b_hi[2] && a_hi[2] + pad >= b_lo[2]);
+    };
+
+    auto point_dist_to_frustum_seg = [](const FrustumSeg& fs, double r, double z) -> double {
+      double dr = fs.r1 - fs.r0, dz = fs.z1 - fs.z0;
+      double len2 = dr * dr + dz * dz;
+      double t = (len2 > 0.0) ? std::clamp(((r - fs.r0) * dr + (z - fs.z0) * dz) / len2, 0.0, 1.0) : 0.0;
+      double pr = fs.r0 + t * dr - r;
+      double pz = fs.z0 + t * dz - z;
+      return std::sqrt(pr * pr + pz * pz);
+    };
+
+    // Estimate each distilled surface's chord-sagitta radial expansion from its triangles
+    auto compute_sagitta_band = [&](int32_t s, double& r_min_out, double& r_max_out, double& sag_out) {
+      const auto& sf = surfs_[s];
+      r_min_out = INF_D;
+      r_max_out = -INF_D;
+      sag_out = 0.0;
+      if (sf.kind == AnalyticKind::SPHERE) {
+        for (int32_t ti : surf_tris[s]) {
+          const double* p0 = &input.vertices[3 * input.triangles[3 * ti + 0]];
+          const double* p1 = &input.vertices[3 * input.triangles[3 * ti + 1]];
+          const double* p2 = &input.vertices[3 * input.triangles[3 * ti + 2]];
+          double samples[4][3] = {
+              {0.5 * (p0[0] + p1[0]), 0.5 * (p0[1] + p1[1]), 0.5 * (p0[2] + p1[2])},
+              {0.5 * (p1[0] + p2[0]), 0.5 * (p1[1] + p2[1]), 0.5 * (p1[2] + p2[2])},
+              {0.5 * (p2[0] + p0[0]), 0.5 * (p2[1] + p0[1]), 0.5 * (p2[2] + p0[2])},
+              {(p0[0] + p1[0] + p2[0]) / 3.0, (p0[1] + p1[1] + p2[1]) / 3.0, (p0[2] + p1[2] + p2[2]) / 3.0},
+          };
+          for (int k = 0; k < 4; ++k) {
+            double dx = samples[k][0] - sf.cx, dy = samples[k][1] - sf.cy, dz = samples[k][2] - sf.cz;
+            double d = std::sqrt(dx * dx + dy * dy + dz * dz);
+            r_min_out = std::min(r_min_out, d);
+            r_max_out = std::max(r_max_out, d);
+          }
+        }
+        sag_out = std::max(0.0, sf.r - r_min_out);
+      } else if (sf.kind == AnalyticKind::ZCYL) {
+        for (int32_t ti : surf_tris[s]) {
+          const double* p0 = &input.vertices[3 * input.triangles[3 * ti + 0]];
+          const double* p1 = &input.vertices[3 * input.triangles[3 * ti + 1]];
+          const double* p2 = &input.vertices[3 * input.triangles[3 * ti + 2]];
+          double e1z = std::abs(p1[2] - p0[2]), e2z = std::abs(p2[2] - p0[2]);
+          if (e1z < 1e-9 && e2z < 1e-9) continue; // skip flat end-caps
+          double samples[4][3] = {
+              {0.5 * (p0[0] + p1[0]), 0.5 * (p0[1] + p1[1]), 0.5 * (p0[2] + p1[2])},
+              {0.5 * (p1[0] + p2[0]), 0.5 * (p1[1] + p2[1]), 0.5 * (p1[2] + p2[2])},
+              {0.5 * (p2[0] + p0[0]), 0.5 * (p2[1] + p0[1]), 0.5 * (p2[2] + p0[2])},
+              {(p0[0] + p1[0] + p2[0]) / 3.0, (p0[1] + p1[1] + p2[1]) / 3.0, (p0[2] + p1[2] + p2[2]) / 3.0},
+          };
+          for (int k = 0; k < 4; ++k) {
+            double dx = samples[k][0] - sf.cx, dy = samples[k][1] - sf.cy;
+            double d = std::sqrt(dx * dx + dy * dy);
+            r_min_out = std::min(r_min_out, d);
+            r_max_out = std::max(r_max_out, d);
+          }
+        }
+        sag_out = std::max(0.0, sf.r - r_min_out);
+      } else if (sf.kind == AnalyticKind::REVOLUTION_Z) {
+        double max_d = 0.0;
+        for (int32_t ti : surf_tris[s]) {
+          const double* p0 = &input.vertices[3 * input.triangles[3 * ti + 0]];
+          const double* p1 = &input.vertices[3 * input.triangles[3 * ti + 1]];
+          const double* p2 = &input.vertices[3 * input.triangles[3 * ti + 2]];
+          double mx = (p0[0] + p1[0] + p2[0]) / 3.0;
+          double my = (p0[1] + p1[1] + p2[1]) / 3.0;
+          double mz = (p0[2] + p1[2] + p2[2]) / 3.0;
+          double mr = std::sqrt(mx * mx + my * my);
+          double best_d = INF_D;
+          for (const auto& fs : sf.segs) {
+            double d = point_dist_to_frustum_seg(fs, mr, mz);
+            if (d < best_d) best_d = d;
+          }
+          if (best_d > max_d) max_d = best_d;
+        }
+        sag_out = max_d;
+      }
+    };
+
+    std::vector<uint8_t> reject(ns, 0);
+    for (int32_t s = 0; s < ns; ++s) {
+      const auto& sf = surfs_[s];
+      if (sf.kind == AnalyticKind::FREEFORM) continue;
+
+      double r_min_s = 0.0, r_max_s = 0.0, sag = 0.0;
+      compute_sagitta_band(s, r_min_s, r_max_s, sag);
+      double eps = std::max(1e-9, 1e-6 * sag);
+      double pad = sag + eps;
+
+      auto check_vol = [&](int32_t vid) -> bool {
+        if (vid < 0 || vid >= nv) return false;
+        for (int32_t o : vol_surfs[vid]) {
+          if (o == s || !sbox[o].valid) continue;
+          if (!boxes_overlap(sf.bmin, sf.bmax, sbox[o].lo, sbox[o].hi, pad)) continue;
+
+          for (int32_t ti : surf_tris[o]) {
+            const double* p0 = &input.vertices[3 * input.triangles[3 * ti + 0]];
+            const double* p1 = &input.vertices[3 * input.triangles[3 * ti + 1]];
+            const double* p2 = &input.vertices[3 * input.triangles[3 * ti + 2]];
+            double pts[7][3] = {
+                {p0[0], p0[1], p0[2]},
+                {p1[0], p1[1], p1[2]},
+                {p2[0], p2[1], p2[2]},
+                {0.5 * (p0[0] + p1[0]), 0.5 * (p0[1] + p1[1]), 0.5 * (p0[2] + p1[2])},
+                {0.5 * (p1[0] + p2[0]), 0.5 * (p1[1] + p2[1]), 0.5 * (p1[2] + p2[2])},
+                {0.5 * (p2[0] + p0[0]), 0.5 * (p2[1] + p0[1]), 0.5 * (p2[2] + p0[2])},
+                {(p0[0] + p1[0] + p2[0]) / 3.0, (p0[1] + p1[1] + p2[1]) / 3.0, (p0[2] + p1[2] + p2[2]) / 3.0},
+            };
+            for (int k = 0; k < 7; ++k) {
+              const double* pt = pts[k];
+              if (sf.kind == AnalyticKind::SPHERE) {
+                double dx = pt[0] - sf.cx, dy = pt[1] - sf.cy, dz = pt[2] - sf.cz;
+                double d = std::sqrt(dx * dx + dy * dy + dz * dz);
+                if (d >= r_min_s - eps && d <= sf.r + eps) return true;
+              } else if (sf.kind == AnalyticKind::ZCYL) {
+                if (pt[2] < sf.zmin - eps || pt[2] > sf.zmax + eps) continue;
+                double dx = pt[0] - sf.cx, dy = pt[1] - sf.cy;
+                double d = std::sqrt(dx * dx + dy * dy);
+                if (d >= r_min_s - eps && d <= sf.r + eps) return true;
+              } else if (sf.kind == AnalyticKind::REVOLUTION_Z) {
+                if (pt[2] < sf.rev_zmin - pad || pt[2] > sf.rev_zmax + pad) continue;
+                double r = std::sqrt(pt[0] * pt[0] + pt[1] * pt[1]);
+                if (r < sf.rev_rmin - pad || r > sf.rev_rmax + pad) continue;
+                for (const auto& fs : sf.segs) {
+                  if (point_dist_to_frustum_seg(fs, r, pt[2]) <= pad) return true;
+                }
+              }
+            }
+          }
+        }
+        return false;
+      };
+
+      if (check_vol(sf.fwd_vol) || check_vol(sf.bwd_vol)) {
+        reject[s] = 1;
+      }
+    }
+
+    for (int32_t s = 0; s < ns; ++s) {
+      if (reject[s]) {
+        surfs_[s].kind = AnalyticKind::FREEFORM;
+        surfs_[s].segs.clear();
+        d_surfs--;
+        d_tris -= static_cast<int64_t>(surf_tris[s].size());
+      }
+    }
+  }
+
   num_distilled_surfs_ = d_surfs;
   num_distilled_tris_ = d_tris;
   if (d_surfs == 0) return false;
