@@ -584,6 +584,99 @@ class TestAetherMCH5M(unittest.TestCase):
                 finally:
                     lib.aethermc_destroy(eng)
 
+    def test_h5m_rejects_unknown_boundary_and_preserves_missing_material(self):
+        import ctypes
+        import h5py
+
+        lib_path = Path(__file__).resolve().parent.parent / "build" / "libaethermc.so"
+
+        def write_h5m(path: Path, bc_name: bytes, vol1_mat: bytes | None) -> None:
+            v, t = _make_box(-1.0, 1.0, -1.0, 1.0, -1.0, 1.0)
+            with h5py.File(path, "w") as f:
+                tstt = f.create_group("tstt")
+                ds_c = tstt.create_dataset("nodes/coordinates", data=v)
+                ds_c.attrs["start_id"] = np.uint64(1)
+                ds_t = tstt.create_dataset("elements/Tri3/connectivity", data=(t.astype(np.uint64) + 1))
+                ds_t.attrs["start_id"] = np.uint64(9)
+
+                # sets: 21=vol1, 22=surf1 (bwd=0 -> implicit complement), 23=bc group, optional 24=mat group
+                contents = list(range(9, 21)) + [22]
+                s_rows = [[-1, -1, -1, 0], [11, -1, -1, 0], [12, -1, -1, 0]]
+                cat_ids = [21, 22, 23]
+                cat_vals = [b"Volume", b"Surface", b"Group"]
+                name_ids = [23]
+                name_vals = [bc_name]
+                if vol1_mat is not None:
+                    contents.append(21)
+                    s_rows.append([13, -1, -1, 0])
+                    cat_ids.append(24)
+                    cat_vals.append(b"Group")
+                    name_ids.append(24)
+                    name_vals.append(vol1_mat)
+
+                ds_l = tstt.create_dataset("sets/list", data=np.array(s_rows, dtype=np.int64))
+                ds_l.attrs["start_id"] = np.uint64(21)
+                tstt.create_dataset("sets/contents", data=np.array(contents, dtype=np.uint64))
+
+                tstt.create_dataset("tags/GEOM_DIMENSION/id_list", data=np.array([21, 22], dtype=np.uint64))
+                tstt.create_dataset("tags/GEOM_DIMENSION/values", data=np.array([3, 2], dtype=np.int32))
+                tstt.create_dataset("tags/GLOBAL_ID/id_list", data=np.array([21, 22], dtype=np.uint64))
+                tstt.create_dataset("tags/GLOBAL_ID/values", data=np.array([1, 1], dtype=np.int32))
+                tstt.create_dataset("tags/CATEGORY/id_list", data=np.array(cat_ids, dtype=np.uint64))
+                tstt.create_dataset("tags/CATEGORY/values", data=np.array(cat_vals, dtype="S32"))
+                tstt.create_dataset("tags/NAME/id_list", data=np.array(name_ids, dtype=np.uint64))
+                tstt.create_dataset("tags/NAME/values", data=np.array(name_vals, dtype="S32"))
+                tstt.create_dataset("tags/GEOM_SENSE_2/id_list", data=np.array([22], dtype=np.uint64))
+                dt_s2 = h5py.h5t.array_create(h5py.h5t.STD_U64LE, (2,))
+                sp_s2 = h5py.h5s.create_simple((1,))
+                gid_s2 = h5py.h5g.open(f.id, b"tstt/tags/GEOM_SENSE_2")
+                ds_s2 = h5py.h5d.create(gid_s2, b"values", dt_s2, sp_s2)
+                ds_s2.write(h5py.h5s.ALL, h5py.h5s.ALL, np.array([[21, 0]], dtype=np.uint64), mtype=dt_s2)
+                ds_s2.close()
+                gid_s2.close()
+
+        with tempfile.TemporaryDirectory() as td:
+            p_bad = Path(td) / "bad_bc.h5m"
+            p_nomat = Path(td) / "no_mat.h5m"
+            p_void = Path(td) / "explicit_void.h5m"
+            write_h5m(p_bad, b"boundary:periodic", b"mat:fuel")
+            write_h5m(p_nomat, b"boundary:reflective", None)
+            write_h5m(p_void, b"boundary:transmission", b"mat:void")
+
+            with self.assertRaises(ValueError):
+                aethermc.load_h5m_arrays(p_bad)
+
+            _, _, _, vols_nomat, surfs_nomat = aethermc.load_h5m_arrays(p_nomat)
+            self.assertEqual(vols_nomat[0].material, "")
+            self.assertEqual(vols_nomat[1].material, "void")
+            self.assertTrue(vols_nomat[1].is_implicit_complement)
+            self.assertEqual(surfs_nomat[0].boundary_condition, aethermc.BoundaryCondition.REFLECTIVE)
+
+            _, _, _, vols_void, surfs_void = aethermc.load_h5m_arrays(p_void)
+            self.assertEqual(vols_void[0].material, "void")
+            self.assertEqual(surfs_void[0].boundary_condition, aethermc.BoundaryCondition.TRANSMISSION)
+
+            if lib_path.exists():
+                lib = ctypes.CDLL(str(lib_path))
+                lib.aethermc_create.argtypes = [ctypes.c_void_p]
+                lib.aethermc_create.restype = ctypes.c_void_p
+                lib.aethermc_destroy.argtypes = [ctypes.c_void_p]
+                lib.aethermc_load_file.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_double]
+                lib.aethermc_load_file.restype = ctypes.c_int32
+                lib.aethermc_volume_material.argtypes = [ctypes.c_void_p, ctypes.c_int32]
+                lib.aethermc_volume_material.restype = ctypes.c_char_p
+
+                eng = lib.aethermc_create(None)
+                try:
+                    self.assertEqual(lib.aethermc_load_file(eng, str(p_bad).encode(), 1.0), 0)
+                    self.assertEqual(lib.aethermc_load_file(eng, str(p_nomat).encode(), 1.0), 1)
+                    self.assertEqual(lib.aethermc_volume_material(eng, 0).decode(), "")
+                    self.assertEqual(lib.aethermc_volume_material(eng, 1).decode(), "void")
+                    self.assertEqual(lib.aethermc_load_file(eng, str(p_void).encode(), 1.0), 1)
+                    self.assertEqual(lib.aethermc_volume_material(eng, 0).decode(), "void")
+                finally:
+                    lib.aethermc_destroy(eng)
+
 
 class TestAetherMCTetMesh(unittest.TestCase):
     def test_box_tetmesh_and_exact_track_conservation(self):
