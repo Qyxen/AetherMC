@@ -2,6 +2,8 @@
 
 **AetherMC** (*Adaptive Exact Topological Hierarchy with Explicit Radii*) is a standalone, zero-MOAB, zero-DAGMC, zero-libMesh watertight CAD geometry and unstructured tetrahedral mesh tally engine built for high-performance Monte Carlo neutron and photon transport.
 
+The full benchmark methodology and latest results are maintained in the separate [benchmark_AetherMC project](https://github.com/Qyxen/benchmark_AetherMC/blob/main/docs/benchmarks.md).
+
 <div class="grid cards" markdown>
 
 -   :material-lightning-bolt:{ .lg .middle } **Up to 70.7× Faster Ray Tracing**

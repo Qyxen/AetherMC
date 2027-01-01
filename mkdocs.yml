@@ -94,4 +94,4 @@ nav:
       - "04 · PWR 7×7 & Reflective CAD": examples/04_fission_and_reflective.ipynb
       - "05 · Hybrid CSG + CAD & C API": examples/05_hybrid_csg_and_c_api.ipynb
       - "06 · Unstructured Mesh Tally": examples/06_unstructured_mesh_tally.ipynb
-  - Benchmarks: benchmarks.md
+  - Benchmarks: https://github.com/Qyxen/benchmark_AetherMC/blob/main/docs/benchmarks.md
