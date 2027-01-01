@@ -7,7 +7,7 @@
 
 It natively loads **`.h5m`** (pure HDF5), **binary/ASCII `.stl`** assemblies, **`.amc`** CAD containers, and **`.amsh` / `.vtk` / `.h5m`** tetrahedral volume meshes with **zero MOAB, zero DAGMC, zero Embree, and zero libMesh dependencies**.
 
-**Documentation:** [Home](https://qyxen.github.io/AetherMC/) · [Installation](https://qyxen.github.io/AetherMC/installation/) · [Examples](https://qyxen.github.io/AetherMC/examples/) · [Benchmarks](https://qyxen.github.io/AetherMC/benchmarks/)
+**Documentation:** [Home](https://qyxen.github.io/AetherMC/) · [Installation](https://qyxen.github.io/AetherMC/installation/) · [Examples](https://qyxen.github.io/AetherMC/examples/) · [Benchmarks](https://github.com/Qyxen/benchmark_AetherMC/blob/main/docs/benchmarks.md)
 
 ---
 
