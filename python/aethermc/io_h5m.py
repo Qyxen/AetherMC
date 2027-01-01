@@ -166,12 +166,17 @@ def load_h5m_arrays(
                             vol_material[mh] = mat
                 elif gname_low.startswith("boundary:") or gname_low.startswith("bc:"):
                     bc_str = gname.split(":", 1)[1].strip().lower()
-                    if bc_str.startswith("vac"):
+                    if bc_str in ("vacuum", "vac"):
                         bc = BoundaryCondition.VACUUM
-                    elif bc_str.startswith("refl"):
+                    elif bc_str in ("reflective", "reflecting", "refl"):
                         bc = BoundaryCondition.REFLECTIVE
-                    else:
+                    elif bc_str in ("transmission", "trans"):
                         bc = BoundaryCondition.TRANSMISSION
+                    else:
+                        raise ValueError(
+                            f"Unknown boundary condition '{gname}' in '{path}'. "
+                            "Supported: vacuum, reflective, transmission."
+                        )
                     for m in members:
                         surf_bc[int(m)] = bc
 
@@ -207,7 +212,7 @@ def load_h5m_arrays(
                 VolumeInfo(
                     vol_idx=i,
                     global_id=int(global_id.get(vh, i + 1)),
-                    material=vol_material.get(vh, "void"),
+                    material=vol_material.get(vh, ""),
                     is_implicit_complement=False,
                     is_graveyard=(vh in vol_is_graveyard),
                 )
@@ -228,7 +233,7 @@ def load_h5m_arrays(
                 VolumeInfo(
                     vol_idx=i,
                     global_id=int(global_id.get(vh, i + 1)),
-                    material=vol_material.get(vh, "void"),
+                    material=vol_material.get(vh, "void" if vh == ic_handle else ""),
                     is_implicit_complement=(vh == ic_handle),
                     is_graveyard=(vh in vol_is_graveyard),
                 )
