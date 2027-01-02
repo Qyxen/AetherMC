@@ -559,22 +559,404 @@ void set_general_cyl_aabb(AnalyticSurf& as) {
   as.cz = as.p0[2] + 0.5 * as.len * as.ax[2];
 }
 
-bool is_closed_manifold_surface(const MeshInput& mi, const std::vector<int32_t>& tris) {
+uint64_t make_edge_key(int32_t a, int32_t b) {
+  if (a > b) std::swap(a, b);
+  return (static_cast<uint64_t>(static_cast<uint32_t>(a)) << 32) | static_cast<uint32_t>(b);
+}
+
+struct EdgeTopology {
+  bool is_manifold = false;
+  bool is_closed = false;
+  std::vector<std::pair<int32_t, int32_t>> bnd_edges;
+};
+
+EdgeTopology analyze_surface_topology(const MeshInput& mi, const std::vector<int32_t>& tris) {
+  EdgeTopology topo;
   std::unordered_map<uint64_t, int> ecnt;
   ecnt.reserve(tris.size() * 2);
   for (int32_t ti : tris) {
     int32_t v[3] = {mi.triangles[3 * ti], mi.triangles[3 * ti + 1], mi.triangles[3 * ti + 2]};
     for (int e = 0; e < 3; ++e) {
-      int32_t a = v[e], b = v[(e + 1) % 3];
-      if (a > b) std::swap(a, b);
-      uint64_t k = (static_cast<uint64_t>(static_cast<uint32_t>(a)) << 32) | static_cast<uint32_t>(b);
-      ecnt[k]++;
+      ecnt[make_edge_key(v[e], v[(e + 1) % 3])]++;
     }
   }
+  if (ecnt.empty()) return topo;
+  topo.is_manifold = true;
   for (const auto& kv : ecnt) {
-    if (kv.second != 2) return false;
+    if (kv.second == 2) continue;
+    if (kv.second == 1) {
+      int32_t a = static_cast<int32_t>(kv.first >> 32);
+      int32_t b = static_cast<int32_t>(kv.first & 0xFFFFFFFFu);
+      topo.bnd_edges.emplace_back(a, b);
+    } else {
+      topo.is_manifold = false;
+      return topo;
+    }
   }
-  return !ecnt.empty();
+  topo.is_closed = topo.bnd_edges.empty();
+  return topo;
+}
+
+bool distill_open_cylinder(
+    const MeshInput& mi, int32_t s, const std::vector<int32_t>& tris,
+    const std::unordered_set<int32_t>& vset, const EdgeTopology& topo,
+    double diag, double mesh_area, double rel_tol, AnalyticSurf& out) {
+  constexpr double kMaxAreaRelErr = 0.015;
+  constexpr double kMinNormalCos = 0.99;
+  const double tol = rel_tol * diag;
+
+  double cov[3][3] = {};
+  for (int32_t ti : tris) {
+    const double* p0 = &mi.vertices[3 * mi.triangles[3 * ti + 0]];
+    const double* p1 = &mi.vertices[3 * mi.triangles[3 * ti + 1]];
+    const double* p2 = &mi.vertices[3 * mi.triangles[3 * ti + 2]];
+    double e1[3] = {p1[0] - p0[0], p1[1] - p0[1], p1[2] - p0[2]};
+    double e2[3] = {p2[0] - p0[0], p2[1] - p0[1], p2[2] - p0[2]};
+    double nx = e1[1] * e2[2] - e1[2] * e2[1];
+    double ny = e1[2] * e2[0] - e1[0] * e2[2];
+    double nz = e1[0] * e2[1] - e1[1] * e2[0];
+    double nl = std::sqrt(nx * nx + ny * ny + nz * nz);
+    if (nl <= 1e-18) continue;
+    double uv[3] = {nx / nl, ny / nl, nz / nl};
+    double w = 0.5 * nl;
+    for (int r = 0; r < 3; ++r)
+      for (int c = 0; c < 3; ++c) cov[r][c] += w * uv[r] * uv[c];
+  }
+  double evals[3], evecs[3][3];
+  sym_eigen_3x3(cov, evals, evecs);
+  if (evals[2] <= 1e-18 || evals[0] > 1e-4 * evals[2] || evals[1] < 1e-2 * evals[2]) return false;
+
+  double ax[3] = {evecs[0][0], evecs[1][0], evecs[2][0]};
+  for (int32_t ti : tris) {
+    const double* p0 = &mi.vertices[3 * mi.triangles[3 * ti + 0]];
+    const double* p1 = &mi.vertices[3 * mi.triangles[3 * ti + 1]];
+    const double* p2 = &mi.vertices[3 * mi.triangles[3 * ti + 2]];
+    double e1[3] = {p1[0] - p0[0], p1[1] - p0[1], p1[2] - p0[2]};
+    double e2[3] = {p2[0] - p0[0], p2[1] - p0[1], p2[2] - p0[2]};
+    double nx = e1[1] * e2[2] - e1[2] * e2[1];
+    double ny = e1[2] * e2[0] - e1[0] * e2[2];
+    double nz = e1[0] * e2[1] - e1[1] * e2[0];
+    double nl = std::sqrt(nx * nx + ny * ny + nz * nz);
+    if (nl <= 1e-18) continue;
+    if (std::abs((nx * ax[0] + ny * ax[1] + nz * ax[2]) / nl) > 0.02) return false;
+  }
+
+  double z_lo = INF_D, z_hi = -INF_D;
+  for (int32_t vi : vset) {
+    const double* p = &mi.vertices[3 * vi];
+    double z = p[0] * ax[0] + p[1] * ax[1] + p[2] * ax[2];
+    z_lo = std::min(z_lo, z);
+    z_hi = std::max(z_hi, z);
+  }
+  double H = z_hi - z_lo;
+  if (H <= 1e-6) return false;
+
+  double e1_ax[3], e2_ax[3];
+  orthonormal_basis_from_axis(ax, e1_ax, e2_ax);
+  std::vector<std::pair<double, double>> pts2;
+  pts2.reserve(vset.size());
+  for (int32_t vi : vset) {
+    const double* p = &mi.vertices[3 * vi];
+    pts2.emplace_back(
+        p[0] * e1_ax[0] + p[1] * e1_ax[1] + p[2] * e1_ax[2],
+        p[0] * e2_ax[0] + p[1] * e2_ax[1] + p[2] * e2_ax[2]);
+  }
+  double c1 = 0.0, c2 = 0.0, R = 0.0, max_res = 0.0;
+  if (!fit_circle_2d_centered(pts2, c1, c2, R, max_res)) return false;
+  if (max_res > rel_tol * R || R <= 1e-9) return false;
+
+  double p_base[3] = {
+      c1 * e1_ax[0] + c2 * e2_ax[0] + z_lo * ax[0],
+      c1 * e1_ax[1] + c2 * e2_ax[1] + z_lo * ax[1],
+      c1 * e1_ax[2] + c2 * e2_ax[2] + z_lo * ax[2],
+  };
+
+  size_t n_bot_rim = 0, n_top_rim = 0, n_axial = 0;
+  for (const auto& edge : topo.bnd_edges) {
+    const double* pa = &mi.vertices[3 * edge.first];
+    const double* pb = &mi.vertices[3 * edge.second];
+    double da[3] = {pa[0] - p_base[0], pa[1] - p_base[1], pa[2] - p_base[2]};
+    double db[3] = {pb[0] - p_base[0], pb[1] - p_base[1], pb[2] - p_base[2]};
+    double za = da[0] * ax[0] + da[1] * ax[1] + da[2] * ax[2];
+    double zb = db[0] * ax[0] + db[1] * ax[1] + db[2] * ax[2];
+    if (std::abs(za) <= tol && std::abs(zb) <= tol) {
+      n_bot_rim++;
+    } else if (std::abs(za - H) <= tol && std::abs(zb - H) <= tol) {
+      n_top_rim++;
+    } else {
+      double ed[3] = {pb[0] - pa[0], pb[1] - pa[1], pb[2] - pa[2]};
+      double dz = ed[0] * ax[0] + ed[1] * ax[1] + ed[2] * ax[2];
+      double px = ed[0] - dz * ax[0], py = ed[1] - dz * ax[1], pz = ed[2] - dz * ax[2];
+      if (std::sqrt(px * px + py * py + pz * pz) <= tol && std::abs(dz) > tol) {
+        n_axial++;
+      } else {
+        return false;
+      }
+    }
+  }
+  if (n_bot_rim < 3 || n_top_rim < 3) return false;
+
+  double dot_sum = 0.0;
+  for (int32_t ti : tris) {
+    const double* q0 = &mi.vertices[3 * mi.triangles[3 * ti + 0]];
+    const double* q1 = &mi.vertices[3 * mi.triangles[3 * ti + 1]];
+    const double* q2 = &mi.vertices[3 * mi.triangles[3 * ti + 2]];
+    double d1[3] = {q1[0] - q0[0], q1[1] - q0[1], q1[2] - q0[2]};
+    double d2[3] = {q2[0] - q0[0], q2[1] - q0[1], q2[2] - q0[2]};
+    double nx = d1[1] * d2[2] - d1[2] * d2[1];
+    double ny = d1[2] * d2[0] - d1[0] * d2[2];
+    double nz = d1[0] * d2[1] - d1[1] * d2[0];
+    double nl = std::sqrt(nx * nx + ny * ny + nz * nz);
+    if (nl <= 1e-18) continue;
+    double xm = (q0[0] + q1[0] + q2[0]) / 3.0 - p_base[0];
+    double ym = (q0[1] + q1[1] + q2[1]) / 3.0 - p_base[1];
+    double zm = (q0[2] + q1[2] + q2[2]) / 3.0 - p_base[2];
+    double z = xm * ax[0] + ym * ax[1] + zm * ax[2];
+    double rx = xm - z * ax[0], ry = ym - z * ax[1], rz = zm - z * ax[2];
+    double rl = std::sqrt(rx * rx + ry * ry + rz * rz);
+    if (rl <= 1e-18) continue;
+    double d = (nx * rx + ny * ry + nz * rz) / (nl * rl);
+    if (std::abs(d) < kMinNormalCos || (dot_sum != 0.0 && d * dot_sum < 0.0)) return false;
+    dot_sum += d;
+  }
+  if (std::abs(dot_sum) <= 0.5) return false;
+
+  double sign_fwd = (dot_sum > 0.0) ? 1.0 : -1.0;
+  bool has_sector = false;
+  double sec_n0[3] = {0.0, 0.0, 0.0}, sec_n1[3] = {0.0, 0.0, 0.0};
+  double a_ana = 0.0, v_ana = 0.0;
+
+  auto vert_phi = [&](int32_t vi) -> double {
+    const double* p = &mi.vertices[3 * vi];
+    double dx = p[0] - p_base[0], dy = p[1] - p_base[1], dz = p[2] - p_base[2];
+    double x = dx * e1_ax[0] + dy * e1_ax[1] + dz * e1_ax[2] - c1 * 0.0;
+    double y = dx * e2_ax[0] + dy * e2_ax[1] + dz * e2_ax[2] - c2 * 0.0;
+    (void)c1; (void)c2;
+    return std::atan2(y, x);
+  };
+
+  if (n_axial == 0) {
+    a_ana = 2.0 * PI * R * H;
+    if (std::abs(mesh_area - a_ana) > kMaxAreaRelErr * a_ana) return false;
+    v_ana = sign_fwd * (2.0 / 3.0) * PI * R * R * H;
+  } else {
+    // Recover angular interval [phi0, phi1] from largest empty azimuthal gap of triangle centroids
+    std::vector<double> cphis;
+    cphis.reserve(tris.size());
+    for (int32_t ti : tris) {
+      const double* q0 = &mi.vertices[3 * mi.triangles[3 * ti + 0]];
+      const double* q1 = &mi.vertices[3 * mi.triangles[3 * ti + 1]];
+      const double* q2 = &mi.vertices[3 * mi.triangles[3 * ti + 2]];
+      double mx = (q0[0] + q1[0] + q2[0]) / 3.0 - p_base[0];
+      double my = (q0[1] + q1[1] + q2[1]) / 3.0 - p_base[1];
+      double mz = (q0[2] + q1[2] + q2[2]) / 3.0 - p_base[2];
+      double x = mx * e1_ax[0] + my * e1_ax[1] + mz * e1_ax[2];
+      double y = mx * e2_ax[0] + my * e2_ax[1] + mz * e2_ax[2];
+      double ph = std::atan2(y, x);
+      if (ph < 0.0) ph += 2.0 * PI;
+      cphis.push_back(ph);
+    }
+    std::sort(cphis.begin(), cphis.end());
+    double max_gap = -1.0;
+    size_t gap_i = 0;
+    for (size_t i = 0; i < cphis.size(); ++i) {
+      double g = (i + 1 < cphis.size()) ? (cphis[i + 1] - cphis[i]) : (cphis[0] + 2.0 * PI - cphis[i]);
+      if (g > max_gap) { max_gap = g; gap_i = i; }
+    }
+    if (max_gap < 0.25) return false;
+    double gap_mid = cphis[gap_i] + 0.5 * max_gap;
+    double phi0 = INF_D, phi1 = -INF_D;
+    for (int32_t vi : vset) {
+      double ph = vert_phi(vi);
+      // Center every angle around the opposite side of gap_mid -> [gap_mid - 2*PI, gap_mid]
+      double rel = std::fmod(ph - gap_mid + 6.0 * PI, 2.0 * PI); // (0, 2*PI) away from empty gap
+      phi0 = std::min(phi0, rel);
+      phi1 = std::max(phi1, rel);
+    }
+    phi0 += gap_mid;
+    phi1 += gap_mid;
+    double dphi = phi1 - phi0;
+    if (dphi < 0.08 || dphi > PI + 1e-4) return false;
+    a_ana = dphi * R * H;
+    if (std::abs(mesh_area - a_ana) > kMaxAreaRelErr * a_ana) return false;
+
+    has_sector = true;
+    sec_n0[0] = -std::sin(phi0) * e1_ax[0] + std::cos(phi0) * e2_ax[0];
+    sec_n0[1] = -std::sin(phi0) * e1_ax[1] + std::cos(phi0) * e2_ax[1];
+    sec_n0[2] = -std::sin(phi0) * e1_ax[2] + std::cos(phi0) * e2_ax[2];
+    sec_n1[0] = std::sin(phi1) * e1_ax[0] - std::cos(phi1) * e2_ax[0];
+    sec_n1[1] = std::sin(phi1) * e1_ax[1] - std::cos(phi1) * e2_ax[1];
+    sec_n1[2] = std::sin(phi1) * e1_ax[2] - std::cos(phi1) * e2_ax[2];
+
+    double inx = (std::sin(phi1) - std::sin(phi0)) * e1_ax[0] + (std::cos(phi0) - std::cos(phi1)) * e2_ax[0];
+    double iny = (std::sin(phi1) - std::sin(phi0)) * e1_ax[1] + (std::cos(phi0) - std::cos(phi1)) * e2_ax[1];
+    double inz = (std::sin(phi1) - std::sin(phi0)) * e1_ax[2] + (std::cos(phi0) - std::cos(phi1)) * e2_ax[2];
+    double p_dot_intn = p_base[0] * inx + p_base[1] * iny + p_base[2] * inz;
+    v_ana = sign_fwd * (R * a_ana + R * H * p_dot_intn) / 3.0;
+  }
+
+  out.kind = AnalyticKind::GCYL;
+  out.surf_idx = s;
+  out.fwd_vol = mi.surfaces[s].fwd_vol_idx;
+  out.bwd_vol = mi.surfaces[s].bwd_vol_idx;
+  out.p0[0] = p_base[0]; out.p0[1] = p_base[1]; out.p0[2] = p_base[2];
+  out.ax[0] = ax[0]; out.ax[1] = ax[1]; out.ax[2] = ax[2];
+  out.len = H;
+  out.r = R; out.r2 = R * R;
+  out.zmin = 0.0; out.zmax = H;
+  out.has_caps = false;
+  out.has_sector = has_sector;
+  for (int a = 0; a < 3; ++a) {
+    out.sec_n0[a] = sec_n0[a];
+    out.sec_n1[a] = sec_n1[a];
+  }
+  out.sign_fwd = sign_fwd;
+  out.area = a_ana;
+  out.signed_vol = v_ana;
+  set_general_cyl_aabb(out);
+  return true;
+}
+
+bool distill_planar_disk(
+    const MeshInput& mi, int32_t s, const std::vector<int32_t>& tris,
+    const std::unordered_set<int32_t>& vset, const EdgeTopology& topo,
+    double diag, double mesh_area, double rel_tol, AnalyticSurf& out) {
+  constexpr double kMaxAreaRelErr = 0.015;
+  const double tol = rel_tol * diag;
+
+  double nx_sum = 0.0, ny_sum = 0.0, nz_sum = 0.0;
+  for (int32_t ti : tris) {
+    const double* p0 = &mi.vertices[3 * mi.triangles[3 * ti + 0]];
+    const double* p1 = &mi.vertices[3 * mi.triangles[3 * ti + 1]];
+    const double* p2 = &mi.vertices[3 * mi.triangles[3 * ti + 2]];
+    double e1[3] = {p1[0] - p0[0], p1[1] - p0[1], p1[2] - p0[2]};
+    double e2[3] = {p2[0] - p0[0], p2[1] - p0[1], p2[2] - p0[2]};
+    nx_sum += e1[1] * e2[2] - e1[2] * e2[1];
+    ny_sum += e1[2] * e2[0] - e1[0] * e2[2];
+    nz_sum += e1[0] * e2[1] - e1[1] * e2[0];
+  }
+  double nlen = std::sqrt(nx_sum * nx_sum + ny_sum * ny_sum + nz_sum * nz_sum);
+  if (nlen <= 1e-18) return false;
+  double ax[3] = {nx_sum / nlen, ny_sum / nlen, nz_sum / nlen};
+
+  for (int32_t ti : tris) {
+    const double* p0 = &mi.vertices[3 * mi.triangles[3 * ti + 0]];
+    const double* p1 = &mi.vertices[3 * mi.triangles[3 * ti + 1]];
+    const double* p2 = &mi.vertices[3 * mi.triangles[3 * ti + 2]];
+    double e1[3] = {p1[0] - p0[0], p1[1] - p0[1], p1[2] - p0[2]};
+    double e2[3] = {p2[0] - p0[0], p2[1] - p0[1], p2[2] - p0[2]};
+    double nx = e1[1] * e2[2] - e1[2] * e2[1];
+    double ny = e1[2] * e2[0] - e1[0] * e2[2];
+    double nz = e1[0] * e2[1] - e1[1] * e2[0];
+    double nl = std::sqrt(nx * nx + ny * ny + nz * nz);
+    if (nl <= 1e-18) continue;
+    if ((nx * ax[0] + ny * ax[1] + nz * ax[2]) / nl <= 0.9999) return false;
+  }
+
+  double mx = 0.0, my = 0.0, mz = 0.0;
+  for (int32_t vi : vset) {
+    mx += mi.vertices[3 * vi + 0];
+    my += mi.vertices[3 * vi + 1];
+    mz += mi.vertices[3 * vi + 2];
+  }
+  mx /= static_cast<double>(vset.size());
+  my /= static_cast<double>(vset.size());
+  mz /= static_cast<double>(vset.size());
+  for (int32_t vi : vset) {
+    const double* p = &mi.vertices[3 * vi];
+    double d = std::abs((p[0] - mx) * ax[0] + (p[1] - my) * ax[1] + (p[2] - mz) * ax[2]);
+    if (d > std::max(1e-5 * diag, 1e-12)) return false;
+  }
+
+  // Extract boundary loops (require 1 loop for disk or 2 concentric loops for annulus)
+  std::unordered_map<int32_t, std::vector<int32_t>> adj;
+  for (const auto& e : topo.bnd_edges) {
+    adj[e.first].push_back(e.second);
+    adj[e.second].push_back(e.first);
+  }
+  for (const auto& kv : adj) {
+    if (kv.second.size() != 2) return false;
+  }
+  std::unordered_set<int32_t> vis;
+  std::vector<std::vector<int32_t>> loops;
+  for (const auto& kv : adj) {
+    if (vis.count(kv.first)) continue;
+    std::vector<int32_t> lp;
+    int32_t cur = kv.first, prev = -1;
+    while (!vis.count(cur)) {
+      vis.insert(cur);
+      lp.push_back(cur);
+      const auto& nb = adj[cur];
+      int32_t nxt = (nb[0] != prev) ? nb[0] : nb[1];
+      prev = cur;
+      cur = nxt;
+    }
+    if (lp.size() < 8) return false;
+    loops.push_back(std::move(lp));
+  }
+  if (loops.empty() || loops.size() > 2) return false;
+
+  double e1_ax[3], e2_ax[3];
+  orthonormal_basis_from_axis(ax, e1_ax, e2_ax);
+  struct FittedLoop { double c1, c2, R, max_res; };
+  std::vector<FittedLoop> flps;
+  for (const auto& lp : loops) {
+    std::vector<std::pair<double, double>> pts2;
+    pts2.reserve(lp.size());
+    for (int32_t vi : lp) {
+      const double* p = &mi.vertices[3 * vi];
+      pts2.emplace_back(
+          p[0] * e1_ax[0] + p[1] * e1_ax[1] + p[2] * e1_ax[2],
+          p[0] * e2_ax[0] + p[1] * e2_ax[1] + p[2] * e2_ax[2]);
+    }
+    double c1 = 0.0, c2 = 0.0, R = 0.0, max_res = 0.0;
+    if (!fit_circle_2d_centered(pts2, c1, c2, R, max_res)) return false;
+    if (max_res > rel_tol * R || R <= 1e-9) return false;
+    flps.push_back({c1, c2, R, max_res});
+  }
+
+  double c1 = flps[0].c1, c2 = flps[0].c2;
+  double R_out = flps[0].R, R_in = 0.0;
+  if (flps.size() == 2) {
+    double dc = std::hypot(flps[0].c1 - flps[1].c1, flps[0].c2 - flps[1].c2);
+    if (dc > tol) return false;
+    if (flps[0].R < flps[1].R) {
+      R_in = flps[0].R; R_out = flps[1].R;
+      c1 = flps[1].c1; c2 = flps[1].c2;
+    } else {
+      R_in = flps[1].R; R_out = flps[0].R;
+    }
+    if (R_out - R_in <= 1e-6 || R_in <= 1e-9) return false;
+  }
+
+  double a_ana = PI * (R_out * R_out - R_in * R_in);
+  if (std::abs(mesh_area - a_ana) > kMaxAreaRelErr * a_ana) return false;
+
+  double z_plane = mx * ax[0] + my * ax[1] + mz * ax[2];
+  double p0[3] = {
+      c1 * e1_ax[0] + c2 * e2_ax[0] + z_plane * ax[0],
+      c1 * e1_ax[1] + c2 * e2_ax[1] + z_plane * ax[1],
+      c1 * e1_ax[2] + c2 * e2_ax[2] + z_plane * ax[2],
+  };
+
+  out.kind = AnalyticKind::DISK;
+  out.surf_idx = s;
+  out.fwd_vol = mi.surfaces[s].fwd_vol_idx;
+  out.bwd_vol = mi.surfaces[s].bwd_vol_idx;
+  out.p0[0] = p0[0]; out.p0[1] = p0[1]; out.p0[2] = p0[2];
+  out.ax[0] = ax[0]; out.ax[1] = ax[1]; out.ax[2] = ax[2];
+  out.cx = p0[0]; out.cy = p0[1]; out.cz = p0[2];
+  out.r = R_out; out.r2 = R_out * R_out;
+  out.r_in = R_in; out.r_in2 = R_in * R_in;
+  out.sign_fwd = 1.0;
+  out.area = a_ana;
+  out.signed_vol = (p0[0] * ax[0] + p0[1] * ax[1] + p0[2] * ax[2]) * a_ana / 3.0;
+  for (int a = 0; a < 3; ++a) {
+    double ext = R_out * std::sqrt(std::max(0.0, 1.0 - ax[a] * ax[a]));
+    out.bmin[a] = p0[a] - ext;
+    out.bmax[a] = p0[a] + ext;
+  }
+  return true;
 }
 
 AnalyticSurf distill_single_surface(
@@ -584,7 +966,8 @@ AnalyticSurf distill_single_surface(
   as.fwd_vol = mi.surfaces[s].fwd_vol_idx;
   as.bwd_vol = mi.surfaces[s].bwd_vol_idx;
   if (tris.size() < 12) return as;
-  if (!is_closed_manifold_surface(mi, tris)) return as;
+  EdgeTopology topo = analyze_surface_topology(mi, tris);
+  if (!topo.is_manifold) return as;
 
   std::unordered_set<int32_t> vset;
   double lo[3] = {INF_D, INF_D, INF_D}, hi[3] = {-INF_D, -INF_D, -INF_D};
@@ -622,6 +1005,12 @@ AnalyticSurf distill_single_surface(
   constexpr double kMaxAreaRelErr = 0.015;
   constexpr double kMaxVolRelErr = 0.015;
   constexpr double kMinNormalCos = 0.99; // ~8.1 deg max facet-to-analytic normal deviation
+
+  if (!topo.is_closed) {
+    if (distill_open_cylinder(mi, s, tris, vset, topo, diag, mesh_area, rel_tol, as)) return as;
+    if (distill_planar_disk(mi, s, tris, vset, topo, diag, mesh_area, rel_tol, as)) return as;
+    return as;
+  }
 
   // 1) EXACT SPHERE (centered for machine precision anywhere in 3D space)
   {
@@ -1479,13 +1868,15 @@ bool AnalyticScene::distill(const MeshInput& input, double rel_tol) {
       d_tris += static_cast<int64_t>(surf_tris[s].size());
     }
   }
-  // Cross-surface clearance guard: reject any distilled surface whose analytic
-  // chord-sagitta expansion could touch or bulge through a neighbouring surface
-  // sharing the same volume (prevents introducing artificial overlaps).
+  // Build boundary topology + cross-surface edge adjacency when any surface was distilled
   if (d_surfs > 0) {
     struct SurfBox { double lo[3], hi[3]; bool valid = false; };
     std::vector<SurfBox> sbox(ns);
     std::vector<std::vector<int32_t>> vol_surfs(nv);
+    std::vector<std::vector<std::pair<int32_t, int32_t>>> bnd_edges_by_surf(ns);
+    struct EdgeTriRef { int32_t s; int32_t opp_v; };
+    std::unordered_map<uint64_t, std::vector<EdgeTriRef>> edge_refs;
+
     for (int32_t s = 0; s < ns; ++s) {
       if (input.surfaces[s].fwd_vol_idx >= 0 && input.surfaces[s].fwd_vol_idx < nv)
         vol_surfs[input.surfaces[s].fwd_vol_idx].push_back(s);
@@ -1495,8 +1886,16 @@ bool AnalyticScene::distill(const MeshInput& input, double rel_tol) {
       if (surf_tris[s].empty()) continue;
       SurfBox sb{{INF_D, INF_D, INF_D}, {-INF_D, -INF_D, -INF_D}, true};
       for (int32_t ti : surf_tris[s]) {
+        int32_t vs[3] = {
+            input.triangles[3 * ti + 0],
+            input.triangles[3 * ti + 1],
+            input.triangles[3 * ti + 2],
+        };
+        for (int e = 0; e < 3; ++e) {
+          edge_refs[make_edge_key(vs[e], vs[(e + 1) % 3])].push_back({s, vs[(e + 2) % 3]});
+        }
         for (int k = 0; k < 3; ++k) {
-          const double* p = &input.vertices[3 * input.triangles[3 * ti + k]];
+          const double* p = &input.vertices[3 * vs[k]];
           for (int a = 0; a < 3; ++a) {
             sb.lo[a] = std::min(sb.lo[a], p[a]);
             sb.hi[a] = std::max(sb.hi[a], p[a]);
@@ -1504,6 +1903,22 @@ bool AnalyticScene::distill(const MeshInput& input, double rel_tol) {
         }
       }
       sbox[s] = sb;
+      if (surfs_[s].kind != AnalyticKind::FREEFORM) {
+        EdgeTopology topo = analyze_surface_topology(input, surf_tris[s]);
+        bnd_edges_by_surf[s] = std::move(topo.bnd_edges);
+      }
+    }
+
+    // Track surface pairs that share boundary edges (conformal mating seams)
+    std::unordered_set<uint64_t> mating_pairs;
+    for (int32_t s = 0; s < ns; ++s) {
+      for (const auto& ed : bnd_edges_by_surf[s]) {
+        auto it = edge_refs.find(make_edge_key(ed.first, ed.second));
+        if (it == edge_refs.end()) continue;
+        for (const auto& er : it->second) {
+          if (er.s != s) mating_pairs.insert(make_edge_key(s, er.s));
+        }
+      }
     }
 
     auto boxes_overlap = [](const double a_lo[3], const double a_hi[3],
@@ -1559,7 +1974,7 @@ bool AnalyticScene::distill(const MeshInput& input, double rel_tol) {
           double nz = e1x * e2y - e1y * e2x;
           double nl = std::sqrt(nx * nx + ny * ny + nz * nz);
           if (nl > 1e-18 && std::abs((nx * sf.ax[0] + ny * sf.ax[1] + nz * sf.ax[2]) / nl) > 0.999) {
-            continue; // skip flat end-caps
+            continue;
           }
           double samples[4][3] = {
               {0.5 * (p0[0] + p1[0]), 0.5 * (p0[1] + p1[1]), 0.5 * (p0[2] + p1[2])},
@@ -1605,7 +2020,7 @@ bool AnalyticScene::distill(const MeshInput& input, double rel_tol) {
     std::vector<uint8_t> reject(ns, 0);
     for (int32_t s = 0; s < ns; ++s) {
       const auto& sf = surfs_[s];
-      if (sf.kind == AnalyticKind::FREEFORM) continue;
+      if (sf.kind == AnalyticKind::FREEFORM || sf.kind == AnalyticKind::DISK) continue;
 
       double r_min_s = 0.0, r_max_s = 0.0, sag = 0.0;
       compute_sagitta_band(s, r_min_s, r_max_s, sag);
@@ -1617,6 +2032,9 @@ bool AnalyticScene::distill(const MeshInput& input, double rel_tol) {
         for (int32_t o : vol_surfs[vid]) {
           if (o == s || !sbox[o].valid) continue;
           if (!boxes_overlap(sf.bmin, sf.bmax, sbox[o].lo, sbox[o].hi, pad)) continue;
+          bool is_mate = (mating_pairs.count(make_edge_key(s, o)) > 0);
+          // Skip analytic mating seams (e.g., DISK cap or split half-cylinder sharing boundary edges)
+          if (is_mate && surfs_[o].kind != AnalyticKind::FREEFORM) continue;
 
           for (int32_t ti : surf_tris[o]) {
             const double* p0 = &input.vertices[3 * input.triangles[3 * ti + 0]];
@@ -1640,6 +2058,8 @@ bool AnalyticScene::distill(const MeshInput& input, double rel_tol) {
               } else if (sf.kind == AnalyticKind::GCYL) {
                 double dx = pt[0] - sf.p0[0], dy = pt[1] - sf.p0[1], dz = pt[2] - sf.p0[2];
                 double zloc = dx * sf.ax[0] + dy * sf.ax[1] + dz * sf.ax[2];
+                // On a conformal hole rim in an un-distilled plate, skip only end-plane points at z=0/len
+                if (is_mate && (std::abs(zloc) <= eps || std::abs(zloc - sf.len) <= eps)) continue;
                 if (zloc < -eps || zloc > sf.len + eps) continue;
                 double rx = dx - zloc * sf.ax[0];
                 double ry = dy - zloc * sf.ax[1];
@@ -1671,6 +2091,100 @@ bool AnalyticScene::distill(const MeshInput& input, double rel_tol) {
         surfs_[s].segs.clear();
         d_surfs--;
         d_tris -= static_cast<int64_t>(surf_tris[s].size());
+      }
+    }
+
+    // Cross-surface seam-closure co-certification loop (prevents wall/cap radial gaps or orphan patches)
+    auto same_cyl_line = [&](const AnalyticSurf& a, const AnalyticSurf& b, double tol) -> bool {
+      if (std::abs(a.ax[0] * b.ax[0] + a.ax[1] * b.ax[1] + a.ax[2] * b.ax[2]) < 0.9999) return false;
+      double d[3] = {b.p0[0] - a.p0[0], b.p0[1] - a.p0[1], b.p0[2] - a.p0[2]};
+      double dz = d[0] * a.ax[0] + d[1] * a.ax[1] + d[2] * a.ax[2];
+      double px = d[0] - dz * a.ax[0], py = d[1] - dz * a.ax[1], pz = d[2] - dz * a.ax[2];
+      return std::sqrt(px * px + py * py + pz * pz) <= tol;
+    };
+
+    bool changed = true;
+    while (changed) {
+      changed = false;
+      for (int32_t s = 0; s < ns; ++s) {
+        const auto& sf = surfs_[s];
+        if (sf.kind == AnalyticKind::DISK) {
+          // Verify every circular boundary loop (outer + optional inner) mates with a surviving coaxial GCYL
+          double loop_radii[2] = {sf.r, sf.r_in};
+          int n_req = (sf.r_in > 0.0) ? 2 : 1;
+          bool loop_matched[2] = {false, false};
+          double tol = std::max(1e-6, rel_tol * sf.r);
+          for (const auto& ed : bnd_edges_by_surf[s]) {
+            const double* pa = &input.vertices[3 * ed.first];
+            double dx = pa[0] - sf.p0[0], dy = pa[1] - sf.p0[1], dz = pa[2] - sf.p0[2];
+            double z = dx * sf.ax[0] + dy * sf.ax[1] + dz * sf.ax[2];
+            double rp = std::sqrt(std::max(0.0, dx * dx + dy * dy + dz * dz - z * z));
+            int li = (n_req == 2 && std::abs(rp - sf.r_in) < std::abs(rp - sf.r)) ? 1 : 0;
+            auto it = edge_refs.find(make_edge_key(ed.first, ed.second));
+            if (it == edge_refs.end()) continue;
+            for (const auto& er : it->second) {
+              if (er.s == s || surfs_[er.s].kind != AnalyticKind::GCYL) continue;
+              const auto& csf = surfs_[er.s];
+              if (std::abs(csf.r - loop_radii[li]) <= tol && same_cyl_line(sf, csf, tol)) {
+                loop_matched[li] = true;
+                break;
+              }
+            }
+          }
+          bool all_ok = true;
+          for (int k = 0; k < n_req; ++k) if (!loop_matched[k]) all_ok = false;
+          if (!all_ok) {
+            surfs_[s].kind = AnalyticKind::FREEFORM;
+            d_surfs--;
+            d_tris -= static_cast<int64_t>(surf_tris[s].size());
+            changed = true;
+          }
+        } else if (sf.kind == AnalyticKind::GCYL && !sf.has_caps) {
+          double tol = std::max(1e-6, rel_tol * sf.r);
+          bool keep = true;
+          for (const auto& ed : bnd_edges_by_surf[s]) {
+            const double* pa = &input.vertices[3 * ed.first];
+            const double* pb = &input.vertices[3 * ed.second];
+            double za = (pa[0] - sf.p0[0]) * sf.ax[0] + (pa[1] - sf.p0[1]) * sf.ax[1] + (pa[2] - sf.p0[2]) * sf.ax[2];
+            double zb = (pb[0] - sf.p0[0]) * sf.ax[0] + (pb[1] - sf.p0[1]) * sf.ax[1] + (pb[2] - sf.p0[2]) * sf.ax[2];
+            bool is_rim = (std::abs(za) <= tol && std::abs(zb) <= tol) ||
+                          (std::abs(za - sf.len) <= tol && std::abs(zb - sf.len) <= tol);
+            auto it = edge_refs.find(make_edge_key(ed.first, ed.second));
+            if (it == edge_refs.end()) { keep = false; break; }
+
+            if (!is_rim) {
+              // Axial sector seam edge: must mate with a surviving coaxial GCYL of same radius
+              bool found_cyl_mate = false;
+              for (const auto& er : it->second) {
+                if (er.s == s || surfs_[er.s].kind != AnalyticKind::GCYL) continue;
+                const auto& o = surfs_[er.s];
+                if (std::abs(o.r - sf.r) <= tol && same_cyl_line(sf, o, tol)) {
+                  found_cyl_mate = true;
+                  break;
+                }
+              }
+              if (!found_cyl_mate) { keep = false; break; }
+            } else {
+              // Circular rim edge: partner must be analytic OR strictly outward hole triangles
+              for (const auto& er : it->second) {
+                if (er.s == s || surfs_[er.s].kind != AnalyticKind::FREEFORM) continue;
+                const double* pc = &input.vertices[3 * er.opp_v];
+                double dx = pc[0] - sf.p0[0], dy = pc[1] - sf.p0[1], dz = pc[2] - sf.p0[2];
+                double zc = dx * sf.ax[0] + dy * sf.ax[1] + dz * sf.ax[2];
+                double rx = dx - zc * sf.ax[0], ry = dy - zc * sf.ax[1], rz = dz - zc * sf.ax[2];
+                double rc = std::sqrt(rx * rx + ry * ry + rz * rz);
+                if (rc <= sf.r * (1.0 + 1e-5)) { keep = false; break; }
+              }
+              if (!keep) break;
+            }
+          }
+          if (!keep) {
+            surfs_[s].kind = AnalyticKind::FREEFORM;
+            d_surfs--;
+            d_tris -= static_cast<int64_t>(surf_tris[s].size());
+            changed = true;
+          }
+        }
       }
     }
   }
