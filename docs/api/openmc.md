@@ -95,12 +95,15 @@ Drop-in CAD geometry universe for OpenMC mirroring `openmc.DAGMCUniverse`, accep
     </geometry>
     ```
 
-!!! tip "Strict Faceted Parity Mode"
-    By default, `AetherMCUniverse` runs with `Aether-ASD` analytic surface distillation enabled to eliminate polygonalization bias and maximize speed. To enforce bit-identical faceted-mesh geometry parity with MOAB DAGMC / Double-Down / XDG, set `AETHERMC_ANALYTIC=0` in the environment before launching `openmc`:
+!!! tip "Opt-In Analytic Distillation (`AETHERMC_ANALYTIC=1`)"
+    By default, `AetherMCUniverse` runs in **strict faceted parity mode** (`enable_analytic_surfaces = false`), matching MOAB DAGMC / Double-Down / XDG geometry bit-for-bit and preserving faceted ducts (such as VVER hexagonal assemblies). To eliminate chord-sagitta bias and opt into `Aether-ASD` analytic distillation on certified curved CAD surfaces, set `AETHERMC_ANALYTIC=1`:
 
     ```bash
-    AETHERMC_ANALYTIC=0 openmc -s 16
+    AETHERMC_ANALYTIC=1 openmc -s 16
     ```
+
+!!! note "Strict `.h5m` / Material Validation"
+    AetherMC matches OpenMC DAGMC semantics by rejecting unknown `boundary:` conditions and raising an error if any non-graveyard explicit volume has no material (`mat:<name>`, `mat:void`, or a nested `<cell>` override). Implicit complement `_comp` material groups are automatically honored.
 
 ---
 

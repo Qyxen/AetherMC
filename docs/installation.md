@@ -113,7 +113,7 @@ libMesh support:       no
 ```
 
 !!! tip "Runtime Analytic Distillation Toggle"
-    `Aether-ASD` per-surface analytic distillation is enabled by default (`AETHERMC_ANALYTIC=1`). To force strict bit-exact faceted triangle-chord mode (e.g., to match legacy faceted DAGMC benchmarks), export `AETHERMC_ANALYTIC=0` before running OpenMC or pass `aethermc.Config(enable_analytic_surfaces=False)` in Python.
+    `AetherMC` runs in **strict faceted parity mode by default** (`enable_analytic_surfaces = false`) so faceted CAD geometries — such as hexagonal reactor ducts — preserve exact polyhedral volume. To opt into `Aether-ASD` analytic surface distillation on smooth CAD curves, export `AETHERMC_ANALYTIC=1` before running OpenMC or pass `aethermc.Config(enable_analytic_surfaces=True)` in Python.
 
 Verify dynamic linkage contains `libaethermc.so` and **no** MOAB, DAGMC, or Embree libraries:
 

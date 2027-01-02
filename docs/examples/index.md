@@ -16,7 +16,7 @@ Explore **full end-to-end Jupyter Notebook examples** covering AetherMC's Python
 
     ---
 
-    Generate & stitch multi-part binary `.stl` parts into `.amc`, run zero-MOAB OpenMC, and achieve **0.0 pcm** $k_{\text{eff}}$ parity with analytic CSG via `Aether-ASD`.
+    Generate & stitch multi-part binary `.stl` parts into `.amc`, run zero-MOAB OpenMC, and achieve **0.0 pcm** $k_{\text{eff}}$ parity with analytic CSG (with opt-in `Aether-ASD`).
 
     [:octicons-arrow-right-24: Open Notebook](02_stl_to_openmc.ipynb)
 

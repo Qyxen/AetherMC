@@ -41,7 +41,7 @@ aethermc.load_h5m_arrays(
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, list[VolumeInfo], list[SurfaceInfo]]
 ```
 
-Parses MOAB/DAGMC `.h5m` CAD files directly via `h5py` (zero MOAB/DAGMC dependency), extracting `Tri3` elements, `GEOM_DIMENSION`, `GLOBAL_ID`, `GEOM_SENSE_2`, material groups (`mat:<name>`), `graveyard` volumes, and boundary conditions (`boundary:vacuum`, `boundary:reflective`).
+Parses MOAB/DAGMC `.h5m` CAD files directly via `h5py` (zero MOAB/DAGMC dependency), extracting `Tri3` elements, `GEOM_DIMENSION`, `GLOBAL_ID`, sparse and dense `GEOM_SENSE_2`, material groups (`mat:<name>` including `_comp` implicit complement assignments), exact `graveyard` volumes, and boundary conditions (`boundary:vacuum`, `boundary:reflective`, rejecting unknown `boundary:` names).
 
 | Parameter | Type | Default | Description |
 | --- | --- | --- | --- |
@@ -165,7 +165,7 @@ class Config:
     max_convex_planes: int = 48
     small_vol_tri_threshold: int = 16
     neg_hit_tol: float = 1e-11
-    enable_analytic_surfaces: bool = True
+    enable_analytic_surfaces: bool = False
 ```
 
 Controls AetherMC's acceleration hierarchy and ablation flags.
@@ -179,7 +179,7 @@ Controls AetherMC's acceleration hierarchy and ablation flags.
 | `max_convex_planes` | `int` | `48` | Maximum unique planes allowed to qualify for the convex-polytope fast path. |
 | `small_vol_tri_threshold` | `int` | `16` | Triangle count at or below which volumes use a direct SIMD scan with no BVH overhead. |
 | `neg_hit_tol` | `float` | `1e-11` | Tiny negative-$t$ tolerance for corner/edge roundoff. |
-| `enable_analytic_surfaces` | `bool` | `True` | Enable `Aether-ASD` per-surface analytic distillation (spheres, capped cylinders, axisymmetric surfaces of revolution). Overridable via `AETHERMC_ANALYTIC=0\|1`. |
+| `enable_analytic_surfaces` | `bool` | `False` | Opt-in `Aether-ASD` analytic distillation (spheres, arbitrary-axis/split-sector cylinders `GCYL`, circular/annular `DISK` caps, and Z-axisymmetric revolutions) with 1.5% parity, overlap-clearance, and seam-closure certification. Overridable via `AETHERMC_ANALYTIC=0\|1`. |
 
 ---
 
