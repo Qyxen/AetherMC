@@ -1,101 +1,117 @@
-# Collision-First Short-Circuiting (CSDF) & Convex Polytopes
+# 1 · Collision-First Short-Circuiting (CSDF) & Convex Polytopes
 
-## 1. Physics–Geometry Co-Design
+## Why Standard Monte Carlo Wastes Geometric Work
 
-In standard Monte Carlo transport loops, the solver computes the full distance to the nearest geometric boundary $d_{\text{geom}}$ **first** (tracing an unbounded ray with $t_{\max} = \infty$) and only **afterward** samples the distance to the next nuclear collision:
+In neutral-particle transport, each flight step requires two distances from the particle's current position $\mathbf{r}_0 \in V$ and unit direction $\mathbf{u}$ ($\|\mathbf{u}\|_2 = 1$):
 
-$$
-d_{\text{coll}} = -\frac{\ln \xi}{\Sigma_t(E, T)}, \qquad \xi \sim \mathcal{U}(0, 1).
-$$
+1. **The physical collision distance** $d_{\text{coll}} = -\dfrac{\ln \xi}{\Sigma_t(E, T)}$, where $\xi \sim \mathcal{U}(0, 1)$ and $\Sigma_t$ is the macroscopic total cross section.
+2. **The distance to the cell boundary** $d_{\text{geom}}$ along $\mathbf{u}$.
 
-Whenever $d_{\text{coll}} < d_{\text{geom}}$, the particle collides strictly inside its current volume and the exact value of $d_{\text{geom}}$ — along with the hit surface and triangle ID — is **discarded**. In optically thick media (fusion breeding blankets, steel shields, PWR fuel pins, water moderators), this accounts for **40%–85%** of all particle steps.
+If $d_{\text{coll}} < d_{\text{geom}}$, the neutron collides inside its current volume after traveling $d_{\text{coll}}$, and the exact boundary distance $d_{\text{geom}}$, surface ID, and triangle ID are **never used**. In optically thick regions—such as water moderators, steel shields, breeding blankets, and PWR fuel pins—**40% to 85% of all steps** terminate in collisions before reaching any surface, yet conventional CAD tracers still traverse their full triangle tree with $t_{\max} = \infty$.
 
-AetherMC reverses the order in OpenMC's transport loop (`Particle::event_advance`):
-
-1. Sample $d_{\text{coll}}$ and evaluate any time-cutoff distance $d_{\text{cut}}$ **first**.
-2. Pass a tight upper bound to the geometry engine:
+AetherMC reverses this order inside OpenMC (`Particle::event_advance`): it evaluates $d_{\text{coll}}$ and any time-cutoff limit $d_{\text{cut}}$ **first**, then supplies a tight search ceiling $t_{\max}$ to the geometry query:
 
 $$
-t_{\max} = d_{\text{limit}}(1 + 10^{-12}) + \varepsilon_{\text{coinc}}, \qquad d_{\text{limit}} = \min(d_{\text{coll}},\, d_{\text{cut}}).
+d_{\text{limit}} = \min(d_{\text{coll}},\, d_{\text{cut}}), \qquad
+t_{\max} = d_{\text{limit}}(1 + 10^{-12}) + \varepsilon_{\text{coinc}}.
 $$
 
-This unlocks two exact optimizations simultaneously: **~3 ns conservative short-circuiting** (bypassing ray tracing completely) and **early BVH distance pruning** whenever ray tracing is still required.
+Whenever $t_{\max} < \infty$, two exact optimizations become possible: **complete short-circuiting** (Tier 1) and **early BVH distance pruning** whenever a ray actually nears a wall.
 
-![Exact CSDF Collision Short-Circuit Theorem and Convex Polytope Fast Path](../assets/theory/csdf_short_circuit.svg)
+![Conservative Short-Circuit Theorem and Convex Polytope Exit Solver](../assets/theory/csdf_short_circuit.svg)
 
 ---
 
-## 2. Exact Conservative Short-Circuit Theorem
+## Tier 1 · The Zero-`sqrt` Safe-Ball Theorem
 
-Consider a particle at position $\mathbf{r} \in V$ traveling in any unit direction $\mathbf{u}$ ($\|\mathbf{u}\|_2 = 1$) with bounded step length $t_{\max} > 0$. Suppose we know a reference point $\mathbf{c} \in V$ and a certified conservative lower bound $D_{\text{safe}}$ on the Euclidean distance from $\mathbf{c}$ to the boundary $\partial V$:
+### Geometric Intuition
+Suppose we already know a point $\mathbf{c}$ inside volume $V$ and a guaranteed lower bound $D_{\text{safe}}$ on the straight-line distance from $\mathbf{c}$ to the nearest boundary wall $\partial V$. That defines an empty safety sphere of radius $D_{\text{safe}}$ centered at $\mathbf{c}$ containing no boundary surfaces anywhere inside it.
+
+Now place the particle at $\mathbf{r}_0$ inside that sphere. Because $\mathbf{r}_0$ is already at distance $\|\mathbf{r}_0 - \mathbf{c}\|_2$ from $\mathbf{c}$, its worst-case clearance to the edge of the safety sphere is $D_{\text{safe}} - \|\mathbf{r}_0 - \mathbf{c}\|_2$. If the particle's maximum travel distance $t_{\max}$ is strictly smaller than that remaining clearance, **no direction $\mathbf{u}$ can reach the boundary**:
 
 $$
-0 < D_{\text{safe}} \le \min_{\mathbf{x} \in \partial V} \|\mathbf{c} - \mathbf{x}\|_2.
+\|\mathbf{r}_0 - \mathbf{c}\|_2 + t_{\max} < D_{\text{safe}}
+\quad \Longleftrightarrow \quad
+\text{no hit on } \partial V \text{ in } [0, t_{\max}].
 $$
+
+For example, in a water moderator ($\lambda = 2.5\text{ cm}$) sitting $12\text{ cm}$ away from any wall ($D_{\text{safe}} = 12\text{ cm}$, $\|\mathbf{r}_0 - \mathbf{c}\|_2 = 1\text{ cm}$), any collision step $t_{\max} < 11\text{ cm}$ skips triangle ray tracing altogether.
+
+### Formal Statement & Proof
 
 !!! abstract "Theorem (Zero-`sqrt` Conservative Short-Circuit)"
-    If $t_{\max} < D_{\text{safe}}$ and
+    Let $\mathbf{c} \in \mathbb{R}^3$ have certified minimum distance $0 < D_{\text{safe}} \le \min_{\mathbf{x} \in \partial V} \|\mathbf{c} - \mathbf{x}\|_2$ to the volume boundary $\partial V$. If $t_{\max} < D_{\text{safe}}$ and
 
     $$
-    \|\mathbf{r} - \mathbf{c}\|_2^2 < (D_{\text{safe}} - t_{\max})^2,
+    \|\mathbf{r}_0 - \mathbf{c}\|_2^2 < (D_{\text{safe}} - t_{\max})^2,
     $$
 
-    then the open ray segment $\{\mathbf{r} + t\mathbf{u} : 0 \le t \le t_{\max}\}$ lies strictly inside $V$ and **cannot intersect $\partial V$ in any direction $\mathbf{u}$**.
+    then the flight segment $\{\mathbf{r}_0 + t\mathbf{u} : 0 \le t \le t_{\max}\}$ is strictly disjoint from $\partial V$ for every unit direction $\mathbf{u}$.
 
-**Proof.** Taking the positive square root of both sides (valid since $D_{\text{safe}} - t_{\max} > 0$) gives $\|\mathbf{r} - \mathbf{c}\|_2 + t_{\max} < D_{\text{safe}}$. For any point $\mathbf{p}(t) = \mathbf{r} + t\mathbf{u}$ along the flight segment ($0 \le t \le t_{\max}$) and any boundary point $\mathbf{x} \in \partial V$, the reverse triangle inequality yields:
+**Proof.** Because $D_{\text{safe}} - t_{\max} > 0$, taking the positive square root gives $\|\mathbf{r}_0 - \mathbf{c}\|_2 + t_{\max} < D_{\text{safe}}$. For any point $\mathbf{p}(t) = \mathbf{r}_0 + t\mathbf{u}$ with $0 \le t \le t_{\max}$ and any boundary point $\mathbf{x} \in \partial V$, applying the reverse triangle inequality around $\mathbf{c}$ yields:
 
 $$
-\|\mathbf{p}(t) - \mathbf{x}\|_2 \ge \|\mathbf{c} - \mathbf{x}\|_2 - \|\mathbf{p}(t) - \mathbf{c}\|_2 \ge D_{\text{safe}} - \big(\|\mathbf{r} - \mathbf{c}\|_2 + t\big) \ge D_{\text{safe}} - \big(\|\mathbf{r} - \mathbf{c}\|_2 + t_{\max}\big) > 0.
+\|\mathbf{p}(t) - \mathbf{x}\|_2
+\ge \|\mathbf{c} - \mathbf{x}\|_2 - \|\mathbf{p}(t) - \mathbf{c}\|_2
+\ge D_{\text{safe}} - \big(\|\mathbf{r}_0 - \mathbf{c}\|_2 + t\big)
+\ge D_{\text{safe}} - \big(\|\mathbf{r}_0 - \mathbf{c}\|_2 + t_{\max}\big) > 0.
 $$
 
-Hence $\mathbf{p}(t) \notin \partial V$ for all $t \in [0, t_{\max}]$, so the particle is mathematically guaranteed to collide inside $V$ without touching any surface. $\blacksquare$
+Thus no point along $[0, t_{\max}]$ can lie on $\partial V$. Returning `short_circuited = true` is mathematically exact. $\blacksquare$
 
-### Floating-Point Safety & Zero False Positives
+### Bit-Exact Floating-Point Safety
+AetherMC takes two safeguards so floating-point roundoff can never turn a near-wall step into a false short-circuit:
 
-- When $D_{\text{safe}}$ is quantized from FP64 to FP32 for compact storage in `CSDFVoxel`, AetherMC rounds strictly **downward toward zero** (`std::nextafter(static_cast<float>(d), 0.0f)`), preserving the inequality $D_{\text{safe}}^{\text{f32}} \le D_{\text{safe}}^{\text{f64}}$ bit-for-bit.
-- Because the test compares squared distances, it executes in **~3 ns** with **zero `sqrt()` calls** and **zero BVH touches**.
-- Across 600,000 verification rays on fusion and fission benchmarks, CSDF short-circuiting produces **0 / 600,000 false positives** (100% exact surface tracking).
+1. **Zero `sqrt()` on the hot path:** Comparing squared distances ($\Delta x^2 + \Delta y^2 + \Delta z^2 < (D_{\text{safe}} - t_{\max})^2$) costs a few fused multiply-adds (**~3 ns**) with zero transcendental instructions.
+2. **Downward rounding during quantization:** When storing an FP64 closest-point distance $d$ minus safety margin $\varepsilon$ into a 32-bit `float` voxel, AetherMC rounds strictly toward zero via `std::nextafter(static_cast<float>(d), 0.0f)`, guaranteeing $D_{\text{safe}}^{\text{f32}} \le D_{\text{safe}}^{\text{f64}}$ everywhere.
 
 ---
 
-## 3. Two-Level Safe-Distance Representation
+## Two-Level Safe-Distance Hierarchy
 
-AetherMC combines two complementary geometric lower bounds checked in order:
+AetherMC evaluates two complementary conservative bounds in order inside `Engine::can_short_circuit`:
 
-### 3.1 Per-Volume Exact Inscribed Primitives
-During engine construction, each non-empty volume automatically tests for two zero-memory analytic safe interiors:
+| Level | Coverage | Memory Cost | Exact Test |
+| :--- | :--- | :---: | :--- |
+| **1a · Inscribed Safe Sphere** | Volume centroid $\mathbf{c}_V$ when $R_{\text{in}} > 0.05\,L_{\text{diag}}$ | Zero extra (`VolumeData`) | $\|\mathbf{r}_0 - \mathbf{c}_V\|_2^2 < (R_{\text{in}} - t_{\max})^2$ |
+| **1b · Inscribed Safe Z-Cylinder** | Elongated vertical pins, rods, and channels ($R_{\text{cyl}} > 0.02\,\min(\Delta x, \Delta y)$) | Zero extra (`VolumeData`) | $r_z - z_{\min} > t_{\max}$, $z_{\max} - r_z > t_{\max}$, $(r_x - c_x)^2 + (r_y - c_y)^2 < (R_{\text{cyl}} - t_{\max})^2$ |
+| **1c · Anisotropic $64^3$ CSDF Grid** | Arbitrary non-convex volumes (blankets, coolants, stellarators) | $8\text{ B} \times n_x n_y n_z$ ($\approx 2\text{ MB}$ at $64^3$) | Direct $O(1)$ voxel index from $\mathbf{r}_0$; checks voxel center $\mathbf{c}_{ijk}$ and stored `safe_dist` |
 
-1. **Inscribed Safe Sphere** $(\mathbf{c}_V, R_{\text{in}})$: Centered at the volume's centroid/interior point with $R_{\text{in}} = \min_{\mathbf{x} \in \partial V} \|\mathbf{c}_V - \mathbf{x}\|_2$. Checked via $\|\mathbf{r} - \mathbf{c}_V\|_2^2 < (R_{\text{in}} - t_{\max})^2$.
-2. **Inscribed Safe Z-Cylinder** $(c_x, c_y, R_{\text{cyl}}, z_{\min}, z_{\max})$: Ideal for cylindrical fuel pins, clad annuli, and vertical ducts. Short-circuits whenever $r_z - z_{\min} > t_{\max}$, $z_{\max} - r_z > t_{\max}$, and $(r_x - c_x)^2 + (r_y - c_y)^2 < (R_{\text{cyl}} - t_{\max})^2$.
+### Why Per-Volume CSDF Gating Matters
+In thin structures—such as millimeter-thick fuel cladding or a first-wall armor layer—the safe radius $D_{\text{safe}}$ is much smaller than a neutron mean free path, so $t_{\max} < D_{\text{safe}}$ rarely triggers.
 
-### 3.2 Anisotropic $64^3$ CSDF Grid & Per-Volume Gating
-For arbitrary non-convex volumes (such as fusion breeding blankets, pebble-bed coolant channels, and twisted stellarators), AetherMC builds a global **anisotropic** Conservative Signed-Distance Field grid whose voxel counts $(n_x, n_y, n_z)$ scale proportionally to the model's bounding-box aspect ratio (with $n_x n_y n_z \le R_{\text{target}}^3$, default $R_{\text{target}} = 64$).
-
-Each 8-byte `CSDFVoxel` stores:
-
-- `float safe_dist`: conservative downward-rounded distance from the voxel center $\mathbf{c}_{ijk}$ to the nearest global boundary triangle (computed via exact closest-point queries on the Global BVH8),
-- `int32_t vol_idx`: encoded interior volume ID (flagging whether the entire voxel is strictly inside `vol_idx`, enabling $O(1)$ `find_volume` lookups as well!).
-
-**Per-volume gating (`VolumeData::use_csdf`):** Thin shells (such as millimeter-scale fuel cladding or first-wall armor) rarely satisfy $t_{\max} < D_{\text{safe}}$. During build, AetherMC checks each volume's voxel occupancy fraction and disables CSDF lookup on thin volumes where it would not pay off, eliminating wasted cache lookups.
+At build time (`Engine::build_csdf_grid`), AetherMC counts how many grid voxels lie strictly inside each volume (`safe_dist > half_voxel_diag`) and enables CSDF lookup (`VolumeData::use_csdf`) **only when at least 64 interior voxels exist** and the volume is not already a simple single-primitive analytic shape (sphere or closed cylinder). Thin shells skip the grid check cleanly rather than wasting L1 cache bandwidth.
 
 ---
 
-## 4. Automatic Convex-Polytope Fast Path (`PlanePack8`)
+## Tier 2 · Convex Polytope Solver (`PlanePack8`)
 
-Many nuclear CAD components — fuel boxes, hexagonal assemblies, detector blocks, shielding slabs, and graveyard enclosures — are **strictly convex polytopes**.
+Before turning to a triangle BVH, AetherMC checks whether a non-analytic, non-graveyard volume with at most 48 unique faces (`Config::max_convex_planes`) is a **strictly convex polytope**—common for boxes, hexagonal reactor cans, detector blocks, and shield slabs.
 
-### 4.1 Automatic Detection & Plane Deduplication
-At build time (`Engine::try_build_convex`), AetherMC tests each volume with $\le 48$ unique supporting planes (`Config::max_convex_planes`):
+### Automatic Convexity Certification (`Engine::try_build_convex`)
+A volume is promoted to `VolumeAccelType::CONVEX_PLANES` only if all four checks pass:
 
-1. Collect all outward-oriented triangle planes $(\mathbf{n}_i, d_i)$ satisfying $\mathbf{n}_i \cdot \mathbf{x} = d_i$ with $\|\mathbf{n}_i\|_2 = 1$.
-2. Deduplicate coplanar facets (same topological surface, $\mathbf{n}_i \cdot \mathbf{n}_j > 1 - 10^{-10}$, $|d_i - d_j| < 10^{-8} L_{\text{char}}$).
-3. Verify strict convexity: every vertex $\mathbf{v}_k$ of the volume must satisfy $\mathbf{n}_i \cdot \mathbf{v}_k \le d_i + \varepsilon_{\text{cvx}}$ for all unique planes $i$.
+1. **Plane extraction & merging:** Outward face normals $\mathbf{n}_i$ and plane offsets $d_i = \mathbf{n}_i \cdot \mathbf{v}$ are deduplicated whenever $\mathbf{n}_i \cdot \mathbf{n}_j > 1 - 10^{-10}$, $|d_i - d_j| \le 10^{-10} L_{\text{diag}}$, and both facets belong to the same topological surface and adjacent volume.
+2. **Minimum polyhedron & positive volume:** At least 4 unique planes exist and the signed mesh volume is strictly positive.
+3. **Global vertex half-space check:** Every vertex $\mathbf{v}_k$ of the volume lies on the interior side of every unique plane $i$: $\mathbf{n}_i \cdot \mathbf{v}_k - d_i \le 10^{-9} L_{\text{diag}}$.
 
-### 4.2 AVX-512 FP64 Half-Space Exit Solver
-Because any convex polytope is the intersection of half-spaces $V = \bigcap_{i=1}^M \{\mathbf{x} : \mathbf{n}_i \cdot \mathbf{x} \le d_i\}$, a ray starting inside $V$ exits at the **first** forward-facing plane it strikes:
+### Division-Free AVX-512 Exit Formula
+A convex polytope is simply the intersection of $M$ closed half-spaces:
+
+$$
+V = \bigcap_{i=1}^{M} \big\{\mathbf{x} \in \mathbb{R}^3 : \mathbf{n}_i \cdot \mathbf{x} \le d_i\big\}.
+$$
+
+For an interior particle starting at $\mathbf{r}_0$ and moving along $\mathbf{u}$:
+
+- Any plane with $\mathbf{n}_i \cdot \mathbf{u} \le 0$ points **away from or parallel to** the ray, so it can be ignored immediately.
+- Across all forward-facing planes ($\mathbf{n}_i \cdot \mathbf{u} > 0$), the boundary exit is the **minimum positive plane intersection distance**:
 
 $$
 t_{\text{exit}} = \min_{\substack{1 \le i \le M \\ \mathbf{n}_i \cdot \mathbf{u} > 0}} \frac{d_i - \mathbf{n}_i \cdot \mathbf{r}_0}{\mathbf{n}_i \cdot \mathbf{u}}.
 $$
 
-Notice that **no triangle barycentric test and no BVH traversal are needed at all**. AetherMC packs 8 planes per 64-byte-aligned `PlanePack8` in Structure-of-Arrays (SoA) layout and evaluates 8 planes simultaneously per AVX-512 FP64 iteration, resolving convex volumes in **~12 ns** — matching or exceeding native OpenMC CSG plane cells.
+No triangle barycentric coordinates, edge tests, or tree traversals are needed (right panel of the figure above). Packing 8 planes per cache-aligned `PlanePack8` struct lets AVX-512 test 8 faces simultaneously (`numer_i < t_best * denom_i` screens out non-winning planes before dividing), achieving **~12 ns** latency.
+
+!!! info "Boundary Roundoff Fallback"
+    If a grazing particle starts slightly outside a plane numerically ($\mathbf{n}_i \cdot \mathbf{r}_0 - d_i > 10^{-10} L_{\text{diag}}$), `ray_fire_convex` triggers `needs_fallback` and seamlessly delegates that single query to the watertight `QuadPack8 + NC-BVH8` triangle path, preserving exact edge/surface tracking.
