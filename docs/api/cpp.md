@@ -118,7 +118,7 @@ bool load_file(const std::string& filename, MeshInput& out, double length_multip
 | **Short-Circuit** | `bool can_short_circuit(int32_t vol_idx, const double xyz[3], double max_dist) const` *(inline zero-`sqrt()` isotropic safety test)* |
 | **Normals & Topology** | `void get_normal(int32_t surf_idx, const double xyz[3], double normal_out[3], int32_t last_tri_id = -1) const` · `int32_t next_volume(int32_t surf_idx, int32_t curr_vol_idx) const` · `int32_t resolve_next_volume(int32_t surf_idx, int32_t curr_vol_idx, const double hit_pt[3], const double dir[3]) const` |
 | **Measurements** | `double measure_volume(int32_t vol_idx) const` · `double measure_area(int32_t surf_idx) const` · `double ray_fire_surface(int32_t surf_idx, const double org[3], const double dir[3]) const` |
-| **Accessors** | `num_volumes()`, `num_surfaces()`, `implicit_complement_idx()`, `volume(idx)`, `surface(idx)`, `stats()`, `config()` |
+| **Accessors** | `num_volumes()`, `num_surfaces()`, `implicit_complement_idx()`, `volume_is_watertight(idx)`, `is_watertight()`, `volume(idx)`, `surface(idx)`, `stats()`, `config()` |
 
 ??? example "Minimal C++17 CAD Ray-Tracing Example"
 
@@ -171,7 +171,7 @@ Both headers are pure C99-compatible (`extern "C"`) with opaque handles (`Aether
 | **Ray Tracing** | `aethermc_ray_fire`, `aethermc_ray_fire_batch`, `aethermc_ray_fire_surface` |
 | **Point Location** | `aethermc_point_in_volume`, `aethermc_find_volume`, `aethermc_find_volume_batch` |
 | **Topology & Normals** | `aethermc_get_normal`, `aethermc_next_volume`, `aethermc_resolve_next_volume` |
-| **Measurements & Metadata** | `aethermc_measure_volume`, `aethermc_measure_area`, `aethermc_volume_bbox`, `aethermc_num_volumes`, `aethermc_num_surfaces`, `aethermc_implicit_complement_idx`, `aethermc_volume_global_id`, `aethermc_volume_material`, `aethermc_volume_is_implicit_complement`, `aethermc_volume_is_graveyard`, `aethermc_surface_global_id`, `aethermc_surface_bc`, `aethermc_stats` |
+| **Measurements & Metadata** | `aethermc_measure_volume`, `aethermc_measure_area`, `aethermc_volume_bbox`, `aethermc_num_volumes`, `aethermc_num_surfaces`, `aethermc_implicit_complement_idx`, `aethermc_volume_global_id`, `aethermc_volume_material`, `aethermc_volume_is_implicit_complement`, `aethermc_volume_is_graveyard`, `aethermc_volume_is_watertight`, `aethermc_is_watertight`, `aethermc_surface_global_id`, `aethermc_surface_bc`, `aethermc_stats` |
 
 ### Tetrahedral Mesh C Functions (`aethermc/tetmesh_c.h`)
 

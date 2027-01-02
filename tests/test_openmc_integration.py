@@ -525,6 +525,163 @@ print('PY_OK', u.material_names, u.bounding_box)
             if m_lost:
                 self.assertGreaterEqual(int(m_lost.group(1)), 50)
 
+    def test_02e_random_ray_cad_and_aethermesh(self):
+        """Zero-data multi-group OpenMC Random Ray (TRRM) on AetherMCUniverse + AetherMesh (CSG parity & reflective BCs)."""
+        try:
+            import openmc
+            import openmc.mgxs
+            import aethermc
+        except ImportError as exc:
+            self.skipTest(f"openmc/aethermc Python packages not installed: {exc}")
+
+        if not hasattr(openmc, "AetherMCUniverse"):
+            self.skipTest("Patched openmc.AetherMCUniverse not installed in active Python")
+
+        stl_refl_dir = REPO_ROOT / "examples" / "data" / "reflected_sphere"
+        if not stl_refl_dir.exists():
+            self.skipTest("Example STL assets not present")
+
+        with tempfile.TemporaryDirectory() as td:
+            d = Path(td)
+            groups = openmc.mgxs.EnergyGroups([0.0, 20.0e6])
+            xs_f = openmc.XSdata("fuel", groups)
+            xs_f.order = 0
+            xs_f.set_total([0.35])
+            xs_f.set_absorption([0.15])
+            xs_f.set_fission([0.10])
+            xs_f.set_nu_fission([0.25])
+            xs_f.set_chi([1.0])
+            xs_f.set_scatter_matrix([[[0.20]]])
+
+            xs_w = openmc.XSdata("water", groups)
+            xs_w.order = 0
+            xs_w.set_total([0.40])
+            xs_w.set_absorption([0.02])
+            xs_w.set_scatter_matrix([[[0.38]]])
+
+            mg_lib = openmc.MGXSLibrary(groups)
+            mg_lib.add_xsdatas([xs_f, xs_w])
+            mg_path = d / "mgxs.h5"
+            mg_lib.export_to_hdf5(mg_path)
+
+            fuel = openmc.Material(name="fuel")
+            fuel.add_macroscopic("fuel")
+            water = openmc.Material(name="water")
+            water.add_macroscopic("water")
+            mats = openmc.Materials([fuel, water])
+            mats.cross_sections = str(mg_path)
+
+            eng = aethermc.from_stl(
+                {"fuel": stl_refl_dir / "fuel.stl", "water": stl_refl_dir / "water.stl"},
+                auto_orient=True,
+                auto_graveyard=True,
+                graveyard_padding=0.5,
+            )
+            amc_path = d / "reflected_sphere.amc"
+            eng.export_amc(amc_path)
+
+            tet = aethermc.TetMesh.from_box([-20.5, -20.5, -20.5], [20.5, 20.5, 20.5], shape=(4, 4, 4))
+            amsh_path = d / "sr.amsh"
+            tet.save_amsh(amsh_path)
+            um_cad = openmc.UnstructuredMesh(str(amsh_path), library="aethermc")
+            um_csg = openmc.UnstructuredMesh(str(amsh_path), library="aethermc")
+
+            def run_rr(run_dir: Path, root_univ, mesh_obj, aether_asd: bool = False) -> tuple[float, str]:
+                run_dir.mkdir(exist_ok=True)
+                settings = openmc.Settings()
+                settings.energy_mode = "multi-group"
+                settings.batches = 25
+                settings.inactive = 8
+                settings.particles = 1500
+                settings.seed = 42
+                settings.random_ray = {
+                    "source_shape": "linear",
+                    "source_region_meshes": [(mesh_obj, [fuel, water])],
+                    "ray_source": openmc.IndependentSource(
+                        space=openmc.stats.Box([-20.0, -20.0, -20.0], [20.0, 20.0, 20.0]),
+                        angle=openmc.stats.Isotropic(),
+                    ),
+                    "distance_inactive": 15.0,
+                    "distance_active": 70.0,
+                }
+                openmc.Model(openmc.Geometry(root_univ), mats, settings).export_to_xml(run_dir)
+                env = os.environ.copy()
+                env["OMP_NUM_THREADS"] = str(self.threads)
+                env["AETHERMC_ANALYTIC"] = "1" if aether_asd else "0"
+                res = subprocess.run(
+                    [str(self.openmc_bin), "-s", str(self.threads)],
+                    cwd=run_dir,
+                    env=env,
+                    capture_output=True,
+                    text=True,
+                )
+                out = res.stdout + "\n" + res.stderr
+                self.assertEqual(res.returncode, 0, f"Random Ray failed:\n{out}")
+                self.assertNotIn("lost", out.lower())
+                m_k = re.search(r"k-effective\s*=\s*([0-9.]+)\s*\+/-\s*([0-9.]+)", out)
+                self.assertIsNotNone(m_k, f"Missing Random Ray k-effective in output:\n{out}")
+                return float(m_k.group(1)), out
+
+            s1 = openmc.Sphere(r=12.0)
+            s2 = openmc.Sphere(r=20.0, boundary_type="vacuum")
+            csg_univ = openmc.Universe(cells=[
+                openmc.Cell(fill=fuel, region=-s1),
+                openmc.Cell(fill=water, region=+s1 & -s2),
+            ])
+            cad_univ = openmc.AetherMCUniverse(amc_path)
+
+            k_csg, _ = run_rr(d / "rr_csg", csg_univ, um_csg)
+            k_cad, _ = run_rr(d / "rr_cad_asd", cad_univ, um_cad, aether_asd=True)
+            self.assertLess(abs(k_cad - k_csg), 0.025)
+
+            # Reflective boundary .h5m under Random Ray
+            if REFL_H5M.exists():
+                mod = openmc.Material(name="moderator")
+                mod.add_macroscopic("moderator")
+                xs_m = openmc.XSdata("moderator", groups)
+                xs_m.order = 0
+                xs_m.set_total([0.40])
+                xs_m.set_absorption([0.02])
+                xs_m.set_scatter_matrix([[[0.38]]])
+                lib_r = openmc.MGXSLibrary(groups)
+                lib_r.add_xsdatas([xs_f, xs_m])
+                mg_r = d / "mg_r.h5"
+                lib_r.export_to_hdf5(mg_r)
+                mod_r = openmc.Material(name="moderator")
+                mod_r.add_macroscopic("moderator")
+                mats_r = openmc.Materials([fuel, mod_r])
+                mats_r.cross_sections = str(mg_r)
+
+                refl_dir = d / "rr_refl"
+                refl_dir.mkdir()
+                refl_univ = openmc.AetherMCUniverse(REFL_H5M)
+                lo, hi = refl_univ.bounding_box
+                tet_r = aethermc.TetMesh.from_box(lo, hi, shape=(2, 2, 2))
+                amsh_r = d / "sr_refl.amsh"
+                tet_r.save_amsh(amsh_r)
+                um_r = openmc.UnstructuredMesh(str(amsh_r), library="aethermc")
+                settings_r = openmc.Settings()
+                settings_r.energy_mode = "multi-group"
+                settings_r.batches = 20
+                settings_r.inactive = 5
+                settings_r.particles = 500
+                settings_r.seed = 7
+                settings_r.random_ray = {
+                    "source_shape": "flat",
+                    "source_region_meshes": [(um_r, [refl_univ])],
+                    "ray_source": openmc.IndependentSource(
+                        space=openmc.stats.Box(lo + 0.5, hi - 0.5),
+                        angle=openmc.stats.Isotropic(),
+                    ),
+                    "distance_inactive": 10.0,
+                    "distance_active": 50.0,
+                }
+                openmc.Model(openmc.Geometry(refl_univ), mats_r, settings_r).export_to_xml(refl_dir)
+                out_r, _, _, _ = _run_openmc(self.openmc_bin, refl_dir, self.threads)
+                self.assertIn("k-effective", out_r.lower())
+                self.assertNotIn("lost", out_r.lower())
+                print(f"\n  [RandomRay CI] CSG k={k_csg:.4f} | Aether ASD+Tet k={k_cad:.4f} | 0 lost")
+
     def test_03_stl_to_amc_vs_analytic_csg(self):
         """Pure STL -> .amc -> zero-MOAB OpenMC verified against analytic CSG!"""
         if not os.environ.get("OPENMC_CROSS_SECTIONS"):
