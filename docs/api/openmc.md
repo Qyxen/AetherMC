@@ -156,6 +156,39 @@ Generated `tallies.xml` entry:
 
 ---
 
+## Random Ray Solver (`settings.random_ray`)
+
+OpenMC's **Random Ray (TRRM)** multigroup transport mode works natively with both `openmc.AetherMCUniverse` CAD geometries and `openmc.UnstructuredMesh(..., library="aethermc")` tetrahedral meshes (`AetherMesh`):
+
+- `RandomRay` traces boundary-to-boundary chords directly through `AetherCell::distance` (preserving `max_dist = INFTY`), `Particle::cross_surface`, reflective boundaries, and `AetherUniverse::find_cell`.
+- `source_region_meshes` accepts `openmc.AetherMCUniverse` domains alongside materials and cells, using `AetherMesh::bins_crossed` and `AetherMesh::get_bin` for fast unstructured Tet4 flat/linear source subdivision.
+- MPI subdomain transfers pack and restore `aether_last_tri()` and `aether_next_cell()` when a ray crosses MPI ranks mid-cell.
+
+```python
+import openmc
+
+cad_univ = openmc.AetherMCUniverse("assembly.amc")
+sr_mesh = openmc.UnstructuredMesh("source_regions.amsh", library="aethermc")
+
+settings = openmc.Settings()
+settings.energy_mode = "multi-group"
+settings.batches = 40
+settings.inactive = 10
+settings.particles = 2000
+settings.random_ray = {
+    "source_shape": "linear",
+    "source_region_meshes": [(sr_mesh, [cad_univ])],
+    "ray_source": openmc.IndependentSource(
+        space=openmc.stats.Box([-20, -20, -20], [20, 20, 20]),
+        angle=openmc.stats.Isotropic(),
+    ),
+    "distance_inactive": 20.0,
+    "distance_active": 80.0,
+}
+```
+
+---
+
 ## CMake Build Flags (OpenMC Integration)
 
 When building OpenMC manually against an installed `libaethermc` (instead of running `./scripts/build_openmc.sh`), pass the following CMake options:

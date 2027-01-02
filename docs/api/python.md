@@ -201,6 +201,7 @@ Watertight AVX-512/AVX2 CAD ray-tracing engine. Supports the context-manager pro
 | `surfaces` | `list[SurfaceInfo]` | Ordered list of surface metadata records (indexed by `surf_idx`). |
 | `num_volumes` | `int` *(property)* | Total number of volumes (including implicit complement / graveyard). |
 | `num_surfaces` | `int` *(property)* | Total number of topological surfaces. |
+| `is_watertight` | `bool` *(property)* | `True` if every volume in the model forms a closed oriented shell at load time. |
 
 #### Construction & Export Methods
 
@@ -240,6 +241,8 @@ Watertight AVX-512/AVX2 CAD ray-tracing engine. Supports the context-manager pro
   Computes the total surface area of `surf_idx`.
 - **`volume_bbox(vol_idx) -> tuple[np.ndarray, np.ndarray]`**
   Returns `(min_xyz, max_xyz)` axis-aligned bounding box of `vol_idx`.
+- **`volume_is_watertight(vol_idx) -> bool`**
+  Returns `True` if volume `vol_idx` passed load-time half-edge closure verification (`False` disables CSDF/convex/distance-cutoff shortcuts on that cell).
 - **`stats() -> BuildStats`**
   Returns detailed hierarchy build timings, memory footprint, and CSDF/volume classification statistics.
 
@@ -304,6 +307,7 @@ class SurfaceInfo:
 | `build_time_csdf_ms` | `float` | Wall time to construct the anisotropic CSDF grid (ms). |
 | `build_time_total_ms` | `float` | Total engine build wall time (ms). |
 | `memory_bytes` | `int` | Resident memory footprint of all acceleration structures (bytes). |
+| `num_non_watertight_volumes` | `int` | Count of volumes failing load-time half-edge watertightness checks. |
 
 ---
 
