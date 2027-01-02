@@ -1047,6 +1047,53 @@ class TestAetherMCTetMesh(unittest.TestCase):
                         self.assertEqual(m2.num_tets, mesh.num_tets)
                         self.assertAlmostEqual(m2.stats().total_volume, 8.0, places=9)
 
+    def test_validation_and_corrupt_binary_headers(self):
+        """Reject malformed array shapes/indices and truncated or inflated .amc/.amsh files."""
+        import struct
+
+        v, t = _make_box(-1, 1, -1, 1, -1, 1)
+        vols = [
+            aethermc.VolumeInfo(0, 1, "fuel"),
+            aethermc.VolumeInfo(1, 2, "void", is_implicit_complement=True),
+        ]
+        surfs = [aethermc.SurfaceInfo(0, 1, 0, 1, aethermc.BoundaryCondition.VACUUM)]
+        tsurf = np.zeros(len(t), dtype=np.int32)
+
+        with self.assertRaises(ValueError):
+            aethermc.Engine.from_arrays(v, np.array([[0, 1, 999]], dtype=np.int32), np.array([0], dtype=np.int32), vols, surfs)
+        with self.assertRaises(ValueError):
+            aethermc.Engine.from_arrays(v, t, np.full(len(t), 99, dtype=np.int32), vols, surfs)
+        with self.assertRaises(ValueError):
+            aethermc.TetMesh.from_arrays(v[:4], np.array([[0, 1, 2, 99]], dtype=np.int32))
+
+        with tempfile.TemporaryDirectory() as td:
+            td = Path(td)
+            p_amc = td / "valid.amc"
+            aethermc.save_amc(p_amc, v, t, tsurf, vols, surfs)
+
+            # Truncated .amc
+            p_trunc = td / "trunc.amc"
+            p_trunc.write_bytes(p_amc.read_bytes()[:40])
+            with self.assertRaises(ValueError):
+                aethermc.load_amc_arrays(p_trunc)
+
+            # Corrupt material string length larger than remaining file
+            raw = bytearray(p_amc.read_bytes())
+            mat_hdr_pos = 28 + len(v) * 24 + len(t) * 16
+            struct.pack_into("<I", raw, mat_hdr_pos + 6, 0x7FFFFFFF)
+            p_bad_mlen = td / "bad_mlen.amc"
+            p_bad_mlen.write_bytes(bytes(raw))
+            with self.assertRaises(ValueError):
+                aethermc.load_amc_arrays(p_bad_mlen)
+            with self.assertRaises(ValueError):
+                aethermc.from_amc(p_bad_mlen)
+
+            # Corrupt inflated .amsh
+            p_bad_amsh = td / "bad.amsh"
+            p_bad_amsh.write_bytes(b"AETHMSH1" + struct.pack("<II", 50000000, 1000))
+            with self.assertRaises(RuntimeError):
+                aethermc.TetMesh.from_file(p_bad_amsh)
+
 
 if __name__ == "__main__":
     unittest.main()

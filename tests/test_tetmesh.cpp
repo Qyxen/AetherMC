@@ -5,6 +5,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <fstream>
 #include <iostream>
 #include <random>
 #include <string>
@@ -326,6 +327,32 @@ void test_io_and_c_api() {
 
   std::remove(amsh_path.c_str());
   std::remove(vtk_path.c_str());
+
+  // Negative/malformed input and corrupt .amsh file validation
+  {
+    std::vector<int32_t> bad_tets = {0, 1, 2, 99999}; // out-of-range vertex index
+    aethermc::TetMesh m_bad;
+    CHECK(!m_bad.build(static_cast<int32_t>(verts.size() / 3), verts.data(), 1, bad_tets.data()),
+          "Out-of-range tet vertex index must fail");
+
+    AetherMCTetMesh* bm = aethermc_tetmesh_create();
+    CHECK(aethermc_tetmesh_build(bm, -4, verts.data(), 1, tets.data(), 1.0) == 0,
+          "Negative n_verts must fail");
+    CHECK(aethermc_tetmesh_volume(bm, -1) == 0.0, "Negative tet_idx must return 0.0");
+    CHECK(aethermc_tetmesh_volume(bm, 99999) == 0.0, "OOB tet_idx must return 0.0");
+    aethermc_tetmesh_destroy(bm);
+
+    std::string bad_amsh = "/tmp/test_aethermc_bad.amsh";
+    std::ofstream out(bad_amsh, std::ios::binary);
+    out.write("AETHMSH1", 8);
+    uint32_t hdr[2] = {50000000u, 100u}; // huge count in tiny 16-byte file
+    out.write(reinterpret_cast<const char*>(hdr), sizeof(hdr));
+    out.close();
+    aethermc::TetMesh m_corrupt;
+    CHECK(!m_corrupt.load_file(bad_amsh), "Inflated/truncated .amsh must fail cleanly");
+    std::remove(bad_amsh.c_str());
+  }
+
   std::cout << "  [OK] .amsh, .vtk, and C ABI roundtrips verified\n";
 }
 
