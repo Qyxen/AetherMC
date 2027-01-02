@@ -1,5 +1,5 @@
 #include "aethermc/tetmesh.hpp"
-#include "binary_io.hpp"
+#include "aethermc/binary_io.hpp"
 
 #include <algorithm>
 #include <atomic>

@@ -1,5 +1,5 @@
 #include "aethermc/aethermc.hpp"
-#include "binary_io.hpp"
+#include "aethermc/binary_io.hpp"
 
 #include <algorithm>
 #include <cctype>
