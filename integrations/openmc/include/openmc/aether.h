@@ -74,6 +74,7 @@ public:
 private:
   AetherEnginePtr engine_;
   int32_t vol_idx_;
+  bool is_watertight_ {true};
 };
 
 class AetherUniverse : public Universe {

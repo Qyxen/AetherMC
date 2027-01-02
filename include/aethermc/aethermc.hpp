@@ -87,6 +87,7 @@ struct BuildStats {
   double build_time_csdf_ms = 0.0;
   double build_time_total_ms = 0.0;
   size_t memory_bytes = 0;
+  int32_t num_non_watertight_volumes = 0;
 };
 
 // =============================================================================
@@ -158,6 +159,7 @@ struct VolumeData {
   std::string material;
   bool is_implicit_complement = false;
   bool is_graveyard = false;
+  bool is_watertight = false;
   bool use_csdf = false;
   bool has_analytic = false;
   VolumeAccelType accel_type = VolumeAccelType::EMPTY;
@@ -333,6 +335,14 @@ public:
   int32_t num_volumes() const { return static_cast<int32_t>(volumes_.size()); }
   int32_t num_surfaces() const { return static_cast<int32_t>(surfaces_.size()); }
   int32_t implicit_complement_idx() const { return implicit_complement_idx_; }
+  bool volume_is_watertight(int32_t vol_idx) const {
+    return (vol_idx >= 0 && vol_idx < static_cast<int32_t>(volumes_.size()))
+        ? volumes_[vol_idx].is_watertight
+        : false;
+  }
+  bool is_watertight() const {
+    return !volumes_.empty() && stats_.num_non_watertight_volumes == 0;
+  }
   const VolumeData& volume(int32_t idx) const { return volumes_[idx]; }
   const SurfaceData& surface(int32_t idx) const { return surfaces_[idx]; }
   const BuildStats& stats() const { return stats_; }

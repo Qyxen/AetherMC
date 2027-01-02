@@ -122,6 +122,74 @@ class TestAetherMCCore(unittest.TestCase):
             self.assertTrue(np.all(nexts == 1))
             self.assertTrue(np.all((dists > 4.8) & (dists <= 5.0001)))
 
+    def test_watertight_check_and_non_watertight_guards(self):
+        """Load-time half-edge check detects gaps/flipped winding and disables shortcuts per volume."""
+        # 1) Multi-surface closed cube (6 separate faces sharing edges across surfaces) is watertight
+        v, t = _make_box(-2, 2, -2, 2, -2, 2)
+        s_6faces = np.repeat(np.arange(6, dtype=np.int32), 2)
+        vols = [
+            aethermc.VolumeInfo(0, 1, "fuel"),
+            aethermc.VolumeInfo(1, 2, "void", is_implicit_complement=True),
+        ]
+        surfs6 = [aethermc.SurfaceInfo(i, i + 1, 0, 1) for i in range(6)]
+        with aethermc.Engine.from_arrays(v, t, s_6faces, vols, surfs6) as eng:
+            self.assertTrue(eng.is_watertight)
+            self.assertTrue(eng.volume_is_watertight(0))
+            self.assertTrue(eng.volume_is_watertight(1))
+            self.assertEqual(eng.stats().num_non_watertight_volumes, 0)
+
+        # 2) Open box (missing top +z face, 10 tris) is NOT watertight and disables convex/CSDF shortcuts
+        t_open = t[:-2]  # drop top +z face (last surface, tris 10 and 11)
+        surfs5 = [aethermc.SurfaceInfo(i, i + 1, 0, 1) for i in range(5)]
+        with aethermc.Engine.from_arrays(v, t_open, s_6faces[:-2], vols, surfs5) as eng:
+            self.assertFalse(eng.is_watertight)
+            self.assertFalse(eng.volume_is_watertight(0))
+            self.assertFalse(eng.volume_is_watertight(1))
+            self.assertEqual(eng.stats().num_non_watertight_volumes, 2)
+            self.assertEqual(eng.stats().num_convex_volumes, 0)
+            self.assertEqual(eng.stats().num_inscribed_volumes, 0)
+            # Even with finite max_dist, CSDF must NOT short-circuit inside a non-watertight cell
+            h_gap = eng.ray_fire(0, [0.0, 0.0, 0.0], [0.0, 0.0, 1.0], max_dist=1.0)
+            self.assertFalse(h_gap.short_circuited)
+            self.assertEqual(h_gap.surf_idx, -1)
+
+        # 3) Flipped triangle winding in a closed shell fails half-edge orientation check
+        t_flip = t.copy()
+        t_flip[0] = t_flip[0][[0, 2, 1]]
+        with aethermc.Engine.from_arrays(v, t_flip, s_6faces, vols, surfs6) as eng:
+            self.assertFalse(eng.is_watertight)
+            self.assertFalse(eng.volume_is_watertight(0))
+
+        # 4) Mixed assembly: closed volume stays watertight while broken volume disables shortcuts
+        v2, t2 = _make_box(5, 8, -1, 1, -1, 1)
+        v_mix = np.vstack([v, v2])
+        t_mix = np.vstack([t, t2[:-2] + len(v)])  # box 0 is closed, box 1 misses top face
+        s_mix = np.concatenate([np.zeros(len(t), dtype=np.int32), np.ones(len(t2) - 2, dtype=np.int32)])
+        vols_m = [
+            aethermc.VolumeInfo(0, 1, "fuel"),
+            aethermc.VolumeInfo(1, 2, "fuel"),
+            aethermc.VolumeInfo(2, 3, "void", is_implicit_complement=True),
+        ]
+        surfs_m = [aethermc.SurfaceInfo(0, 1, 0, 2), aethermc.SurfaceInfo(1, 2, 1, 2)]
+        with aethermc.Engine.from_arrays(v_mix, t_mix, s_mix, vols_m, surfs_m) as eng:
+            self.assertFalse(eng.is_watertight)
+            self.assertTrue(eng.volume_is_watertight(0))
+            self.assertFalse(eng.volume_is_watertight(1))
+            self.assertFalse(eng.volume_is_watertight(2))
+
+        # 5) Coincident unmerged seam vertices (roundoff ~1e-13 cm) pass, real 0.01 cm crack fails
+        v_dup = v[t.reshape(-1)].copy()
+        t_dup = np.arange(len(v_dup), dtype=np.int32).reshape(-1, 3)
+        rng_wt = np.random.default_rng(11)
+        v_dup += rng_wt.uniform(-1e-13, 1e-13, size=v_dup.shape)
+        with aethermc.Engine.from_arrays(v_dup, t_dup, s_6faces, vols, surfs6) as eng:
+            self.assertTrue(eng.is_watertight)
+            self.assertEqual(eng.stats().num_non_watertight_volumes, 0)
+        v_dup[0, 2] += 0.01  # real 0.01 cm corner crack
+        with aethermc.Engine.from_arrays(v_dup, t_dup, s_6faces, vols, surfs6) as eng:
+            self.assertFalse(eng.is_watertight)
+            self.assertEqual(eng.stats().num_non_watertight_volumes, 2)
+
     def test_asd_analytic_quality_improvement(self):
         """Opt-in Aether-ASD eliminates chord-sagitta volume/area error & restores exact smooth normals."""
         R = 5.0
