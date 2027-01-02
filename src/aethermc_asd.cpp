@@ -1063,6 +1063,7 @@ AnalyticSurf distill_single_surface(
   {
     struct AxisCluster { double nx = 0.0, ny = 0.0, nz = 0.0, area = 0.0; };
     std::vector<AxisCluster> cand_axes;
+    double c_glob[3][3] = {};
     for (int32_t ti : tris) {
       const double* p0 = &mi.vertices[3 * mi.triangles[3 * ti + 0]];
       const double* p1 = &mi.vertices[3 * mi.triangles[3 * ti + 1]];
@@ -1075,6 +1076,10 @@ AnalyticSurf distill_single_surface(
       double nl = std::sqrt(nx * nx + ny * ny + nz * nz);
       if (nl <= 1e-18) continue;
       double ux = nx / nl, uy = ny / nl, uz = nz / nl;
+      double w = 0.5 * nl;
+      double uv[3] = {ux, uy, uz};
+      for (int r = 0; r < 3; ++r)
+        for (int c = 0; c < 3; ++c) c_glob[r][c] += w * uv[r] * uv[c];
       // Canonical hemisphere orientation
       if (uz < -1e-9 || (std::abs(uz) <= 1e-9 && (uy < -1e-9 || (std::abs(uy) <= 1e-9 && ux < 0.0)))) {
         ux = -ux; uy = -uy; uz = -uz;
@@ -1083,28 +1088,49 @@ AnalyticSurf distill_single_surface(
       for (auto& cl : cand_axes) {
         double clen = std::sqrt(cl.nx * cl.nx + cl.ny * cl.ny + cl.nz * cl.nz);
         if (clen > 0.0 && (ux * cl.nx + uy * cl.ny + uz * cl.nz) / clen > 0.9999) {
-          cl.nx += 0.5 * nl * ux;
-          cl.ny += 0.5 * nl * uy;
-          cl.nz += 0.5 * nl * uz;
-          cl.area += 0.5 * nl;
+          cl.nx += w * ux;
+          cl.ny += w * uy;
+          cl.nz += w * uz;
+          cl.area += w;
           merged = true;
           break;
         }
       }
       if (!merged && cand_axes.size() < 64) {
-        cand_axes.push_back({0.5 * nl * ux, 0.5 * nl * uy, 0.5 * nl * uz, 0.5 * nl});
+        cand_axes.push_back({w * ux, w * uy, w * uz, w});
       }
     }
     std::sort(cand_axes.begin(), cand_axes.end(),
               [](const AxisCluster& a, const AxisCluster& b) { return a.area > b.area; });
 
+    // Include covariance min/max eigenvectors so extreme-aspect-ratio closed cylinders
+    // (e.g. H/R = 500 fuel pins where every side facet pair beats cap area) still try exact axis.
+    struct CandU { double u[3]; };
+    std::vector<CandU> trial_axes;
     size_t max_try = std::min<size_t>(4, cand_axes.size());
     for (size_t ca = 0; ca < max_try; ++ca) {
       double clen = std::sqrt(cand_axes[ca].nx * cand_axes[ca].nx +
                               cand_axes[ca].ny * cand_axes[ca].ny +
                               cand_axes[ca].nz * cand_axes[ca].nz);
-      if (clen <= 1e-18) continue;
-      double u0[3] = {cand_axes[ca].nx / clen, cand_axes[ca].ny / clen, cand_axes[ca].nz / clen};
+      if (clen > 1e-18) {
+        trial_axes.push_back({{cand_axes[ca].nx / clen, cand_axes[ca].ny / clen, cand_axes[ca].nz / clen}});
+      }
+    }
+    {
+      double gevals[3], gevecs[3][3];
+      sym_eigen_3x3(c_glob, gevals, gevecs);
+      for (int k : {0, 2}) {
+        double u[3] = {gevecs[0][k], gevecs[1][k], gevecs[2][k]};
+        bool dup = false;
+        for (const auto& t : trial_axes) {
+          if (std::abs(u[0] * t.u[0] + u[1] * t.u[1] + u[2] * t.u[2]) > 0.999) { dup = true; break; }
+        }
+        if (!dup) trial_axes.push_back({{u[0], u[1], u[2]}});
+      }
+    }
+
+    for (const auto& ta : trial_axes) {
+      double u0[3] = {ta.u[0], ta.u[1], ta.u[2]};
 
       // Refine axis using covariance of all non-cap barrel triangles
       double cov[3][3] = {};
