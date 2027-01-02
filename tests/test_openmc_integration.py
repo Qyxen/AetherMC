@@ -736,9 +736,9 @@ print('PY_OK', u.material_names, u.bounding_box)
                 run_dir.mkdir(exist_ok=True)
                 settings = openmc.Settings()
                 settings.energy_mode = "multi-group"
-                settings.batches = 25
-                settings.inactive = 5
-                settings.particles = 1000
+                settings.batches = 65
+                settings.inactive = 15
+                settings.particles = 6000
                 settings.seed = 99
                 settings.source = openmc.IndependentSource(
                     space=openmc.stats.Box(box_lo, box_hi)
@@ -761,7 +761,7 @@ print('PY_OK', u.material_names, u.bounding_box)
             self.assertEqual(set(sph_aeth.material_names), {"fuel", "water"})
             k_sph_csg, _ = run_mg(d / "sph_csg", openmc.Geometry(sph_csg), [-9, -9, -9], [9, 9, 9])
             k_sph_aeth, _ = run_mg(d / "sph_aeth", openmc.Geometry(sph_aeth), [-9, -9, -9], [9, 9, 9])
-            self.assertLess(abs(k_sph_aeth - k_sph_csg), 0.015)
+            self.assertLess(abs(k_sph_aeth - k_sph_csg), 0.004)
 
             # 2) 3x3 PWR RectLattice with central water guide tube + reflective XY + vacuum Z
             c_fuel = openmc.ZCylinder(r=0.41)
@@ -800,7 +800,7 @@ print('PY_OK', u.material_names, u.bounding_box)
             assy_aeth = openmc.AetherMCUniverse.from_csg(assy_csg, filename=d / "assy_omc.amc")
             k_lat_csg, _ = run_mg(d / "lat_csg", openmc.Geometry(assy_csg), [-1.8, -1.8, -9], [1.8, 1.8, 9])
             k_lat_aeth, _ = run_mg(d / "lat_aeth", openmc.Geometry(assy_aeth), [-1.8, -1.8, -9], [1.8, 1.8, 9])
-            self.assertLess(abs(k_lat_aeth - k_lat_csg), 0.015)
+            self.assertLess(abs(k_lat_aeth - k_lat_csg), 0.004)
 
             # 3) Hybrid CSG + AetherMC: keep exotic ZTorus in OpenMC CSG around AetherMCUniverse.from_csg core!
             inner_box = openmc.model.RectangularParallelepiped(-1.89, 1.89, -1.89, 1.89, -10.0, 10.0)
@@ -820,7 +820,7 @@ print('PY_OK', u.material_names, u.bounding_box)
             ])
             k_hyb_csg, _ = run_mg(d / "hybrid_torus_csg", openmc.Geometry(hybrid_csg), [-1.8, -1.8, -9], [1.8, 1.8, 9])
             k_hyb, _ = run_mg(d / "hybrid_torus", openmc.Geometry(hybrid_univ), [-1.8, -1.8, -9], [1.8, 1.8, 9])
-            self.assertLess(abs(k_hyb - k_hyb_csg), 0.015)
+            self.assertLess(abs(k_hyb - k_hyb_csg), 0.004)
 
             # 4) Direct ZTorus passed to from_csg must cleanly raise ValueError
             tor_only = openmc.Universe(cells=[openmc.Cell(fill=clad, region=-tor)])
@@ -851,7 +851,7 @@ print('PY_OK', u.material_names, u.bounding_box)
             hex_aeth = openmc.AetherMCUniverse.from_csg(hex_univ, filename=d / "hex_omc.amc")
             k_hex_csg, _ = run_mg(d / "hex_csg", openmc.Geometry(hex_univ), [-1.2, -1.2, 0.5], [1.2, 1.2, 3.5])
             k_hex_aeth, _ = run_mg(d / "hex_aeth", openmc.Geometry(hex_aeth), [-1.2, -1.2, 0.5], [1.2, 1.2, 3.5])
-            self.assertLess(abs(k_hex_aeth - k_hex_csg), 0.015)
+            self.assertLess(abs(k_hex_aeth - k_hex_csg), 0.004)
 
             print(
                 f"\n  [CSG->AetherMC CI] Sph k={k_sph_aeth:.4f} (CSG {k_sph_csg:.4f}) | "

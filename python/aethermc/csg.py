@@ -602,6 +602,13 @@ def _gather_unique_materials(univ, out: list[Any]) -> None:
 
     seen = set()
 
+    def walk_seq(obj):
+        if isinstance(obj, openmc.UniverseBase):
+            walk(obj)
+        elif isinstance(obj, (list, tuple, np.ndarray)):
+            for item in obj:
+                walk_seq(item)
+
     def walk(u):
         if id(u) in seen:
             return
@@ -613,9 +620,7 @@ def _gather_unique_materials(univ, out: list[Any]) -> None:
             elif isinstance(f, openmc.UniverseBase):
                 walk(f)
             elif isinstance(f, (openmc.RectLattice, openmc.HexLattice)):
-                for sub_u in np.asarray(f.universes, dtype=object).ravel():
-                    if isinstance(sub_u, openmc.UniverseBase):
-                        walk(sub_u)
+                walk_seq(f.universes)
                 if getattr(f, "outer", None) is not None:
                     walk(f.outer)
 
