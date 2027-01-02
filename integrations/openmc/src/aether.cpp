@@ -183,6 +183,13 @@ void AetherUniverse::init_engine()
       static_cast<double>(st.memory_bytes) / (1024.0 * 1024.0),
       st.build_time_total_ms),
     6);
+  if (st.num_non_watertight_volumes > 0) {
+    warning(fmt::format(
+      "AetherMC geometry '{}' has {} non-watertight volume(s); disabling "
+      "collision-distance ray limiting on those cells so escaping rays fail "
+      "instead of masking gaps.",
+      filename_, st.num_non_watertight_volumes));
+  }
 }
 
 void AetherUniverse::init_geometry(const MaterialOverrides& material_overrides,
@@ -437,7 +444,8 @@ void AetherUniverse::to_hdf5(hid_t universes_group) const
 //==============================================================================
 
 AetherCell::AetherCell(AetherEnginePtr engine, int32_t vol_idx)
-  : Cell {}, engine_(std::move(engine)), vol_idx_(vol_idx)
+  : Cell {}, engine_(std::move(engine)), vol_idx_(vol_idx),
+    is_watertight_(aethermc_volume_is_watertight(engine_.get(), vol_idx) != 0)
 {}
 
 std::pair<double, int32_t> AetherCell::distance(
@@ -452,7 +460,7 @@ std::pair<double, int32_t> AetherCell::distance(
 
   int32_t excl_tri =
     (p && on_surface != SURFACE_NONE) ? p->aether_last_tri() : -1;
-  double max_dist = p ? p->aether_max_dist() : INFTY;
+  double max_dist = (p && is_watertight_) ? p->aether_max_dist() : INFTY;
 
   double pnt[3] = {r.x, r.y, r.z};
   double dir[3] = {u.x, u.y, u.z};
