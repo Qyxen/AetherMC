@@ -139,14 +139,27 @@ class Engine:
         volumes: Sequence[VolumeInfo],
         surfaces: Sequence[SurfaceInfo],
     ) -> None:
-        verts = np.ascontiguousarray(vertices, dtype=np.float64).reshape(-1, 3)
-        tris = np.ascontiguousarray(triangles, dtype=np.int32).reshape(-1, 3)
-        tsurf = np.ascontiguousarray(tri_surf_idx, dtype=np.int32).reshape(-1)
-        if len(tsurf) != len(tris):
-            raise ValueError(f"tri_surf_idx length ({len(tsurf)}) != num triangles ({len(tris)})")
+        verts = np.ascontiguousarray(vertices, dtype=np.float64)
+        tris = np.ascontiguousarray(triangles, dtype=np.int32)
+        tsurf = np.ascontiguousarray(tri_surf_idx, dtype=np.int32)
+        if verts.ndim != 2 or verts.shape[1] != 3 or verts.shape[0] <= 0:
+            raise ValueError(f"vertices must have shape (N, 3) with N > 0, got {verts.shape}")
+        if tris.ndim != 2 or tris.shape[1] != 3 or tris.shape[0] <= 0:
+            raise ValueError(f"triangles must have shape (M, 3) with M > 0, got {tris.shape}")
+        if tsurf.ndim != 1 or len(tsurf) != len(tris):
+            raise ValueError(f"tri_surf_idx must be 1D with length {len(tris)}, got shape {tsurf.shape}")
 
         n_vols = len(volumes)
         n_surfs = len(surfaces)
+        if n_vols <= 0 or n_surfs <= 0:
+            raise ValueError(f"volumes and surfaces must be non-empty (got {n_vols} vols, {n_surfs} surfs)")
+        if not np.all(np.isfinite(verts)):
+            raise ValueError("vertices contain non-finite coordinates")
+        if np.any(tris < 0) or np.any(tris >= len(verts)):
+            raise ValueError("triangles contain out-of-range vertex index")
+        if np.any(tsurf < 0) or np.any(tsurf >= n_surfs):
+            raise ValueError("tri_surf_idx contains out-of-range surface index")
+
         vol_gids = np.array([v.global_id for v in volumes], dtype=np.int32)
         vol_ic = np.array([1 if v.is_implicit_complement else 0 for v in volumes], dtype=np.int8)
         vol_gy = np.array([1 if v.is_graveyard else 0 for v in volumes], dtype=np.int8)
@@ -154,7 +167,11 @@ class Engine:
         surf_gids = np.array([s.global_id for s in surfaces], dtype=np.int32)
         surf_fwd = np.array([s.fwd_vol_idx for s in surfaces], dtype=np.int32)
         surf_bwd = np.array([s.bwd_vol_idx for s in surfaces], dtype=np.int32)
+        if np.any(surf_fwd < -1) or np.any(surf_fwd >= n_vols) or np.any(surf_bwd < -1) or np.any(surf_bwd >= n_vols):
+            raise ValueError("surface fwd_vol_idx/bwd_vol_idx out of range [-1, n_vols)")
         surf_bcs = np.array([int(s.boundary_condition) for s in surfaces], dtype=np.uint8)
+        if np.any(surf_bcs > int(BoundaryCondition.REFLECTIVE)):
+            raise ValueError("surface boundary_condition out of range")
 
         ok = self._lib.aethermc_build(
             self._handle,

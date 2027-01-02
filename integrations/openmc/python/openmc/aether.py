@@ -17,15 +17,28 @@ from .utility_funcs import input_path
 def _read_amc_metadata(filename: Path, length_multiplier: float = 1.0):
     """Read bounding box and material names from an AetherMC .amc file."""
     with open(filename, 'rb') as f:
-        magic = f.read(8)
-        if magic != b'AETHERMC':
+        data = f.read(28)
+        if len(data) < 28 or data[:8] != b'AETHERMC':
             raise ValueError(f"Not a valid .amc file: {filename}")
-        version, n_verts, n_tris, n_vols, n_surfs = struct.unpack('<5I', f.read(20))
+        version, n_verts, n_tris, n_vols, n_surfs = struct.unpack('<I4i', data[8:28])
         if version != 1:
             raise ValueError(f"Unsupported .amc version {version}")
+        if n_verts <= 0 or n_tris <= 0 or n_vols <= 0 or n_surfs <= 0:
+            raise ValueError(f"Corrupt .amc header counts in {filename}")
 
-        verts = np.frombuffer(f.read(n_verts * 3 * 8), dtype=np.float64).reshape(n_verts, 3)
-        verts = verts * length_multiplier
+        file_size = f.seek(0, 2)
+        min_bytes = 28 + n_verts * 24 + n_tris * 16 + n_vols * 10 + n_surfs * 13
+        if file_size < min_bytes:
+            raise ValueError(
+                f"Truncated .amc file {filename}: expected at least {min_bytes} bytes, got {file_size}"
+            )
+        rem_mat_bytes = file_size - min_bytes
+
+        f.seek(28, 0)
+        vert_buf = f.read(n_verts * 24)
+        if len(vert_buf) != n_verts * 24:
+            raise ValueError(f"Truncated vertex data in .amc file: {filename}")
+        verts = np.frombuffer(vert_buf, dtype='<f8').reshape(n_verts, 3) * length_multiplier
         bbox = openmc.BoundingBox(verts.min(axis=0), verts.max(axis=0))
 
         # Skip triangles (3*int32) and tri_surf_idx (int32)
@@ -33,8 +46,17 @@ def _read_amc_metadata(filename: Path, length_multiplier: float = 1.0):
 
         materials = []
         for _ in range(n_vols):
-            _gid, _is_ic, _is_gy, mat_len = struct.unpack('<iBBI', f.read(10))
-            mat_name = f.read(mat_len).decode('utf-8', errors='replace').strip()
+            hdr = f.read(10)
+            if len(hdr) != 10:
+                raise ValueError(f"Truncated volume header in .amc file: {filename}")
+            _gid, _is_ic, _is_gy, mat_len = struct.unpack('<iBBI', hdr)
+            if mat_len > rem_mat_bytes:
+                raise ValueError(f"Corrupt material length ({mat_len}) in .amc file: {filename}")
+            rem_mat_bytes -= mat_len
+            mat_raw = f.read(mat_len)
+            if len(mat_raw) != mat_len:
+                raise ValueError(f"Truncated material string in .amc file: {filename}")
+            mat_name = mat_raw.decode('utf-8', errors='replace').strip()
             if mat_name and mat_name.lower() not in ('void', 'vacuum', 'graveyard'):
                 materials.append(mat_name)
 

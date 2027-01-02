@@ -78,12 +78,19 @@ class TetMesh:
         length_multiplier: float = 1.0,
     ) -> "TetMesh":
         """Build a TetMesh from vertex coordinates (N, 3) and tet indices (M, 4)."""
+        lm = float(length_multiplier)
+        if not np.isfinite(lm) or lm <= 0.0:
+            raise ValueError(f"length_multiplier must be finite and > 0, got {length_multiplier}")
         v = np.ascontiguousarray(vertices, dtype=np.float64)
         t = np.ascontiguousarray(tets, dtype=np.int32)
-        if v.ndim != 2 or v.shape[1] != 3:
-            raise ValueError(f"vertices must have shape (N, 3), got {v.shape}")
-        if t.ndim != 2 or t.shape[1] != 4:
-            raise ValueError(f"tets must have shape (M, 4), got {t.shape}")
+        if v.ndim != 2 or v.shape[1] != 3 or v.shape[0] < 4:
+            raise ValueError(f"vertices must have shape (N, 3) with N >= 4, got {v.shape}")
+        if t.ndim != 2 or t.shape[1] != 4 or t.shape[0] < 1:
+            raise ValueError(f"tets must have shape (M, 4) with M >= 1, got {t.shape}")
+        if not np.all(np.isfinite(v)):
+            raise ValueError("vertices contain non-finite coordinates")
+        if np.any(t < 0) or np.any(t >= len(v)):
+            raise ValueError("tets contain out-of-range vertex index")
 
         lib = get_lib()
         handle = lib.aethermc_tetmesh_create()
@@ -93,7 +100,7 @@ class TetMesh:
             v.ctypes.data_as(_P_F64),
             int(t.shape[0]),
             t.ctypes.data_as(_P_I32),
-            float(length_multiplier),
+            lm,
         )
         if not ok:
             lib.aethermc_tetmesh_destroy(handle)
