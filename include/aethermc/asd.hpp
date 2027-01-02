@@ -12,8 +12,9 @@ struct RayHit;
 enum class AnalyticKind : uint8_t {
   FREEFORM = 0,
   SPHERE = 1,
-  ZCYL = 2,
-  REVOLUTION_Z = 3
+  GCYL = 2,
+  REVOLUTION_Z = 3,
+  DISK = 4
 };
 
 struct FrustumSeg {
@@ -33,6 +34,14 @@ struct AnalyticSurf {
 
   double cx = 0.0, cy = 0.0, cz = 0.0, r = 0.0, r2 = 0.0;
   double zmin = 0.0, zmax = 0.0;
+  double p0[3] = {0.0, 0.0, 0.0};
+  double ax[3] = {0.0, 0.0, 1.0};
+  double len = 0.0;
+  double r_in = 0.0, r_in2 = 0.0;
+  double sec_n0[3] = {0.0, 0.0, 0.0};
+  double sec_n1[3] = {0.0, 0.0, 0.0};
+  bool has_caps = true;
+  bool has_sector = false;
   double area = 0.0;
   double signed_vol = 0.0;
 
@@ -60,9 +69,25 @@ struct alignas(64) SpherePack8 {
   int32_t count;
 };
 
-struct alignas(64) ZCylPack8 {
-  double cx[8], cy[8], r2[8], zmin[8], zmax[8];
+struct alignas(64) CylPack8 {
+  double px[8], py[8], pz[8];
+  double ux[8], uy[8], uz[8];
+  double r2[8], len[8];
+  double sn0x[8], sn0y[8], sn0z[8];
+  double sn1x[8], sn1y[8], sn1z[8];
   double sign[8];
+  int32_t surf_idx[8];
+  int32_t next_vol[8];
+  int32_t bwd_vol[8];
+  uint8_t has_caps[8];
+  uint8_t has_sector[8];
+  int32_t count;
+};
+
+struct alignas(64) DiskPack8 {
+  double px[8], py[8], pz[8];
+  double nx[8], ny[8], nz[8];
+  double r_in2[8], r_out2[8];
   int32_t surf_idx[8];
   int32_t next_vol[8];
   int32_t bwd_vol[8];
@@ -100,7 +125,7 @@ public:
   bool volume_is_simple_analytic(int32_t vol_idx) const {
     if (vol_idx < 0 || vol_idx >= static_cast<int32_t>(vols_.size())) return false;
     const auto& va = vols_[vol_idx];
-    return va.has_any && (va.sph_pack_cnt + va.cyl_pack_cnt + va.fr_pack_cnt <= 2);
+    return va.has_any && (va.sph_pack_cnt + va.cyl_pack_cnt + va.fr_pack_cnt + va.disk_pack_cnt <= 2);
   }
 
   // Intersect ray against all distilled analytic surfaces of `vol_idx`.
@@ -146,6 +171,7 @@ private:
     int32_t sph_node_off = 0, sph_node_cnt = 0, sph_pack_off = 0, sph_pack_cnt = 0;
     int32_t cyl_node_off = 0, cyl_node_cnt = 0, cyl_pack_off = 0, cyl_pack_cnt = 0;
     int32_t fr_node_off = 0, fr_node_cnt = 0, fr_pack_off = 0, fr_pack_cnt = 0;
+    int32_t disk_node_off = 0, disk_node_cnt = 0, disk_pack_off = 0, disk_pack_cnt = 0;
   };
 
   std::vector<AnalyticSurf> surfs_;
@@ -155,18 +181,23 @@ private:
   std::vector<SpherePack8> sph_packs_;
 
   std::vector<ASDBVH8Node> cyl_nodes_;
-  std::vector<ZCylPack8> cyl_packs_;
+  std::vector<CylPack8> cyl_packs_;
 
   std::vector<ASDBVH8Node> fr_nodes_;
   std::vector<FrustumPack8> fr_packs_;
+
+  std::vector<ASDBVH8Node> disk_nodes_;
+  std::vector<DiskPack8> disk_packs_;
 
   // Global hierarchies (all distilled surfaces once, for find_volume_ray & CSDF)
   std::vector<ASDBVH8Node> g_sph_nodes_;
   std::vector<SpherePack8> g_sph_packs_;
   std::vector<ASDBVH8Node> g_cyl_nodes_;
-  std::vector<ZCylPack8> g_cyl_packs_;
+  std::vector<CylPack8> g_cyl_packs_;
   std::vector<ASDBVH8Node> g_fr_nodes_;
   std::vector<FrustumPack8> g_fr_packs_;
+  std::vector<ASDBVH8Node> g_disk_nodes_;
+  std::vector<DiskPack8> g_disk_packs_;
 
   int32_t num_distilled_surfs_ = 0;
   int64_t num_distilled_tris_ = 0;
