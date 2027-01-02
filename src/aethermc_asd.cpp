@@ -2218,6 +2218,155 @@ bool AnalyticScene::distill(const MeshInput& input, double rel_tol) {
   num_distilled_surfs_ = d_surfs;
   num_distilled_tris_ = d_tris;
   if (d_surfs == 0) return false;
+  return build_hierarchies(nv, ns);
+}
+
+bool AnalyticScene::build_direct(const MeshInput& input) {
+  clear();
+  const int32_t ns = static_cast<int32_t>(input.surfaces.size());
+  const int32_t nv = static_cast<int32_t>(input.volumes.size());
+  if (ns == 0 || nv == 0 || input.analytic_patches.empty()) return false;
+
+  surfs_.resize(ns);
+  std::vector<bool> active(ns, false);
+
+  for (const auto& patch : input.analytic_patches) {
+    int32_t s = patch.surf_idx;
+    if (s < 0 || s >= ns) { clear(); return false; }
+    AnalyticSurf& sf = surfs_[s];
+
+    if (patch.kind == AnalyticKind::SPHERE) {
+      if (!std::isfinite(patch.r) || patch.r <= 0.0) { clear(); return false; }
+      sf.kind = AnalyticKind::SPHERE;
+      sf.surf_idx = s;
+      sf.fwd_vol = input.surfaces[s].fwd_vol_idx;
+      sf.bwd_vol = input.surfaces[s].bwd_vol_idx;
+      sf.sign_fwd = (patch.sign_fwd >= 0.0) ? 1.0 : -1.0;
+      sf.cx = patch.p0[0]; sf.cy = patch.p0[1]; sf.cz = patch.p0[2];
+      sf.r = patch.r; sf.r2 = patch.r * patch.r;
+      sf.area = 4.0 * PI * sf.r2;
+      sf.signed_vol = sf.sign_fwd * (4.0 / 3.0) * PI * sf.r2 * sf.r;
+      sf.bmin[0] = sf.cx - sf.r; sf.bmax[0] = sf.cx + sf.r;
+      sf.bmin[1] = sf.cy - sf.r; sf.bmax[1] = sf.cy + sf.r;
+      sf.bmin[2] = sf.cz - sf.r; sf.bmax[2] = sf.cz + sf.r;
+      active[s] = true;
+    } else if (patch.kind == AnalyticKind::GCYL) {
+      double ax_len = std::sqrt(patch.ax[0] * patch.ax[0] + patch.ax[1] * patch.ax[1] + patch.ax[2] * patch.ax[2]);
+      if (!std::isfinite(patch.r) || patch.r <= 0.0 || !std::isfinite(patch.len) || patch.len <= 0.0 || ax_len <= 1e-12) {
+        clear();
+        return false;
+      }
+      sf.kind = AnalyticKind::GCYL;
+      sf.surf_idx = s;
+      sf.fwd_vol = input.surfaces[s].fwd_vol_idx;
+      sf.bwd_vol = input.surfaces[s].bwd_vol_idx;
+      sf.sign_fwd = (patch.sign_fwd >= 0.0) ? 1.0 : -1.0;
+      for (int a = 0; a < 3; ++a) {
+        sf.p0[a] = patch.p0[a];
+        sf.ax[a] = patch.ax[a] / ax_len;
+        sf.sec_n0[a] = patch.sec_n0[a];
+        sf.sec_n1[a] = patch.sec_n1[a];
+      }
+      sf.r = patch.r; sf.r2 = patch.r * patch.r;
+      sf.len = patch.len;
+      sf.zmin = 0.0; sf.zmax = patch.len;
+      sf.has_caps = patch.has_caps;
+      sf.has_sector = patch.has_sector;
+      sf.area = 2.0 * PI * sf.r * sf.len + (sf.has_caps ? 2.0 * PI * sf.r2 : 0.0);
+      sf.signed_vol = sf.sign_fwd * (sf.has_caps ? (PI * sf.r2 * sf.len) : ((2.0 / 3.0) * PI * sf.r2 * sf.len));
+      set_general_cyl_aabb(sf);
+      active[s] = true;
+    } else if (patch.kind == AnalyticKind::DISK) {
+      double ax_len = std::sqrt(patch.ax[0] * patch.ax[0] + patch.ax[1] * patch.ax[1] + patch.ax[2] * patch.ax[2]);
+      if (!std::isfinite(patch.r) || patch.r <= 0.0 || !std::isfinite(patch.r_in) || patch.r_in < 0.0 ||
+          patch.r_in >= patch.r || ax_len <= 1e-12) {
+        clear();
+        return false;
+      }
+      sf.kind = AnalyticKind::DISK;
+      sf.surf_idx = s;
+      sf.fwd_vol = input.surfaces[s].fwd_vol_idx;
+      sf.bwd_vol = input.surfaces[s].bwd_vol_idx;
+      sf.sign_fwd = (patch.sign_fwd >= 0.0) ? 1.0 : -1.0;
+      for (int a = 0; a < 3; ++a) {
+        sf.p0[a] = patch.p0[a];
+        sf.ax[a] = patch.ax[a] / ax_len;
+      }
+      sf.cx = sf.p0[0]; sf.cy = sf.p0[1]; sf.cz = sf.p0[2];
+      sf.r = patch.r; sf.r2 = sf.r * sf.r;
+      sf.r_in = patch.r_in; sf.r_in2 = sf.r_in * sf.r_in;
+      sf.area = PI * (sf.r2 - sf.r_in2);
+      double p_dot_n = sf.sign_fwd * (sf.p0[0] * sf.ax[0] + sf.p0[1] * sf.ax[1] + sf.p0[2] * sf.ax[2]);
+      sf.signed_vol = p_dot_n * sf.area / 3.0;
+      for (int a = 0; a < 3; ++a) {
+        double ext = sf.r * std::sqrt(std::max(0.0, 1.0 - sf.ax[a] * sf.ax[a]));
+        sf.bmin[a] = sf.p0[a] - ext;
+        sf.bmax[a] = sf.p0[a] + ext;
+      }
+      active[s] = true;
+    } else if (patch.kind == AnalyticKind::REVOLUTION_Z) {
+      double r0 = patch.ax[0], z0 = patch.ax[1], r1 = patch.ax[2], z1 = patch.len;
+      double dr = r1 - r0, dz = z1 - z0;
+      double slen = std::sqrt(dr * dr + dz * dz);
+      if (!std::isfinite(r0) || !std::isfinite(z0) || !std::isfinite(r1) || !std::isfinite(z1) ||
+          r0 < 0.0 || r1 < 0.0 || slen <= 1e-12) {
+        clear();
+        return false;
+      }
+      sf.kind = AnalyticKind::REVOLUTION_Z;
+      sf.surf_idx = s;
+      sf.fwd_vol = input.surfaces[s].fwd_vol_idx;
+      sf.bwd_vol = input.surfaces[s].bwd_vol_idx;
+      sf.sign_fwd = (patch.sign_fwd >= 0.0) ? 1.0 : -1.0;
+
+      FrustumSeg fs{};
+      fs.r0 = r0; fs.z0 = z0; fs.r1 = r1; fs.z1 = z1;
+      double n_r = dz / slen, n_z = -dr / slen;
+      if (dz < 0.0) { n_r = -n_r; n_z = -n_z; }
+      fs.nr = sf.sign_fwd * n_r;
+      fs.nz = sf.sign_fwd * n_z;
+      fs.zmin = std::min(z0, z1); fs.zmax = std::max(z0, z1);
+      fs.rmin = std::min(r0, r1); fs.rmax = std::max(r0, r1);
+      fs.is_disk = (std::abs(dz) <= 1e-12);
+      fs.slope = fs.is_disk ? 0.0 : (dr / dz);
+      sf.segs.push_back(fs);
+
+      double seg_area = PI * (r0 + r1) * slen;
+      double r2_avg = (r0 * r0 + r0 * r1 + r1 * r1) / 3.0;
+      double rz_avg = (2.0 * r0 * z0 + r0 * z1 + r1 * z0 + 2.0 * r1 * z1) / 6.0;
+      sf.area += seg_area;
+      sf.signed_vol += (2.0 * PI * slen / 3.0) * (r2_avg * fs.nr + rz_avg * fs.nz);
+
+      if (!active[s]) {
+        sf.rev_rmin = fs.rmin; sf.rev_rmax = fs.rmax;
+        sf.rev_zmin = fs.zmin; sf.rev_zmax = fs.zmax;
+      } else {
+        sf.rev_rmin = std::min(sf.rev_rmin, fs.rmin);
+        sf.rev_rmax = std::max(sf.rev_rmax, fs.rmax);
+        sf.rev_zmin = std::min(sf.rev_zmin, fs.zmin);
+        sf.rev_zmax = std::max(sf.rev_zmax, fs.zmax);
+      }
+      sf.bmin[0] = -sf.rev_rmax; sf.bmax[0] = sf.rev_rmax;
+      sf.bmin[1] = -sf.rev_rmax; sf.bmax[1] = sf.rev_rmax;
+      sf.bmin[2] = sf.rev_zmin;  sf.bmax[2] = sf.rev_zmax;
+      active[s] = true;
+    } else {
+      clear();
+      return false;
+    }
+  }
+
+  int32_t d_surfs = 0;
+  for (bool a : active) {
+    if (a) d_surfs++;
+  }
+  num_distilled_surfs_ = d_surfs;
+  num_distilled_tris_ = 0;
+  if (d_surfs == 0) return false;
+  return build_hierarchies(nv, ns);
+}
+
+bool AnalyticScene::build_hierarchies(int32_t nv, int32_t ns) {
 
   // Helper lambdas to build L1-resident BVH8 + 8-wide packs for spheres, cyls, frusta
   struct SphRec { int32_t s, nxt, bwd; double sign; };

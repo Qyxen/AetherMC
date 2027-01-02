@@ -914,8 +914,11 @@ bool Engine::build(const MeshInput& input) {
   const int32_t n_surfs = static_cast<int32_t>(input.surfaces.size());
   const int32_t n_verts = static_cast<int32_t>(input.vertices.size() / 3);
   const int32_t n_tris = static_cast<int32_t>(input.triangles.size() / 3);
+  const bool has_direct_analytic = !input.analytic_patches.empty();
 
-  if (n_vols <= 0 || n_surfs <= 0 || n_verts <= 0 || n_tris <= 0 ||
+  if (n_vols <= 0 || n_surfs <= 0 ||
+      (!has_direct_analytic && (n_verts <= 0 || n_tris <= 0)) ||
+      (n_tris > 0 && n_verts <= 0) ||
       input.tri_surf_idx.size() != static_cast<size_t>(n_tris)) {
     return false;
   }
@@ -1067,18 +1070,50 @@ bool Engine::build(const MeshInput& input) {
     stats_.num_non_watertight_volumes = non_wt_count;
   }
 
-  // Pillar 5: Automatic Per-Surface Analytic Surface Distillation (Aether-ASD)
-  bool use_asd = cfg_.enable_analytic_surfaces;
-  if (const char* env_asd = std::getenv("AETHERMC_ANALYTIC")) {
-    if (env_asd[0] == '0') use_asd = false;
-    else if (env_asd[0] == '1') use_asd = true;
+  // Pillar 5: Direct CSG/analytic patches take precedence over triangle distillation
+  if (has_direct_analytic) {
+    if (!asd_.build_direct(input)) return false;
+  } else {
+    bool use_asd = cfg_.enable_analytic_surfaces;
+    if (const char* env_asd = std::getenv("AETHERMC_ANALYTIC")) {
+      if (env_asd[0] == '0') use_asd = false;
+      else if (env_asd[0] == '1') use_asd = true;
+    }
+    if (use_asd) {
+      asd_.distill(input, 1e-4);
+    }
   }
-  if (use_asd) {
-    asd_.distill(input, 1e-4);
+
+  // Expand watertight flag for pure/direct analytic volumes that have 0 triangles (or sealed sector edges)
+  if (has_direct_analytic) {
+    int32_t non_wt = 0;
+    for (int32_t v = 0; v < n_vols; ++v) {
+      if (!volumes_[v].is_watertight && asd_.volume_has_analytic(v)) {
+        volumes_[v].is_watertight = true;
+      }
+      if (!volumes_[v].is_watertight) non_wt++;
+    }
+    stats_.num_non_watertight_volumes = non_wt;
   }
 
   std::vector<AABB64> vol_full_bboxes(n_vols);
   std::vector<bool> vol_has_any_tri(n_vols, false);
+  for (int32_t s = 0; s < n_surfs; ++s) {
+    if (!asd_.is_distilled(s)) continue;
+    const auto& sf = asd_.surface(s);
+    int32_t fv = surfaces_[s].fwd_vol_idx;
+    int32_t bv = surfaces_[s].bwd_vol_idx;
+    if (fv >= 0 && fv < n_vols) {
+      vol_full_bboxes[fv].expand(sf.bmin);
+      vol_full_bboxes[fv].expand(sf.bmax);
+      vol_has_any_tri[fv] = true;
+    }
+    if (bv >= 0 && bv < n_vols && bv != fv) {
+      vol_full_bboxes[bv].expand(sf.bmin);
+      vol_full_bboxes[bv].expand(sf.bmax);
+      vol_has_any_tri[bv] = true;
+    }
+  }
   std::vector<RawTri> global_tris;
   global_tris.reserve(n_tris);
   std::vector<std::vector<RawTri>> per_vol_tris(n_vols);
@@ -2163,9 +2198,14 @@ int32_t Engine::find_volume_ray(const double xyz[3], const double dir[3]) const 
     return (best_vol >= 0) ? best_vol : implicit_complement_idx_;
   }
 
+  const double asd_tie_lim =
+      (best_dist < INF_D) ? (best_dist - 1e-11 * std::max(1.0, best_dist)) : INF_D;
+  double tri_best_dist = asd_tie_lim;
+  int32_t tri_best_vol = -1;
+
   RayPrecomp ray;
   ray.init(xyz, dir);
-  float t_best_f = (best_dist < INF_D) ? std::nextafter(static_cast<float>(best_dist), INF_F) : INF_F;
+  float t_best_f = (asd_tie_lim < INF_D) ? std::nextafter(static_cast<float>(asd_tie_lim), INF_F) : INF_F;
 
   int32_t stack_node[64]; float stack_dist[64]; int sp = 0, cur = 0;
 
@@ -2191,7 +2231,7 @@ int32_t Engine::find_volume_ray(const double xyz[3], const double dir[3]) const 
         if (hit_tn[i] > t_best_f) continue;
         int32_t ch = hit_ch[i];
         if (ch < 0 && next_node < 0)
-          intersect_global_pack8(global_packs_[-(ch + 1)], ray, best_dist, best_vol, t_best_f);
+          intersect_global_pack8(global_packs_[-(ch + 1)], ray, tri_best_dist, tri_best_vol, t_best_f);
         else if (ch >= 0 && next_node < 0) next_node = ch;
         else if (sp < 64) { stack_node[sp] = ch; stack_dist[sp] = hit_tn[i]; ++sp; }
       }
@@ -2202,12 +2242,15 @@ int32_t Engine::find_volume_ray(const double xyz[3], const double dir[3]) const 
       --sp;
       if (stack_dist[sp] > t_best_f) continue;
       int32_t ch = stack_node[sp];
-      if (ch < 0) intersect_global_pack8(global_packs_[-(ch + 1)], ray, best_dist, best_vol, t_best_f);
+      if (ch < 0) intersect_global_pack8(global_packs_[-(ch + 1)], ray, tri_best_dist, tri_best_vol, t_best_f);
       else { cur = ch; popped = true; break; }
     }
     if (!popped) break;
   }
 
+  if (tri_best_vol >= 0 && tri_best_dist < asd_tie_lim) {
+    best_vol = tri_best_vol;
+  }
   return (best_vol >= 0) ? best_vol : implicit_complement_idx_;
 }
 

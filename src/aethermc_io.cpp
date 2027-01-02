@@ -22,6 +22,8 @@ namespace {
 
 constexpr char AMC_MAGIC[8] = {'A', 'E', 'T', 'H', 'E', 'R', 'M', 'C'};
 constexpr uint32_t AMC_VERSION = 1;
+constexpr uint32_t AMC_VERSION_V2 = 2;
+constexpr uint64_t AMC_V2_PATCH_BYTES = 136;
 
 inline std::string to_lower_str(std::string s) {
   std::transform(s.begin(), s.end(), s.begin(), [](unsigned char c) { return std::tolower(c); });
@@ -43,8 +45,11 @@ inline std::string trim_str(const std::string& s) {
 // =============================================================================
 
 bool save_amc(const std::string& filename, const MeshInput& input) {
-  if (input.vertices.empty() || (input.vertices.size() % 3) != 0 ||
-      input.triangles.empty() || (input.triangles.size() % 3) != 0 ||
+  const bool has_patches = !input.analytic_patches.empty();
+  if ((input.vertices.size() % 3) != 0 ||
+      (input.triangles.size() % 3) != 0 ||
+      (!has_patches && (input.vertices.empty() || input.triangles.empty())) ||
+      (!input.triangles.empty() && input.vertices.empty()) ||
       input.volumes.empty() || input.surfaces.empty()) {
     return false;
   }
@@ -55,20 +60,22 @@ bool save_amc(const std::string& filename, const MeshInput& input) {
   constexpr size_t MAX_IDX_3 = static_cast<size_t>((std::numeric_limits<int32_t>::max)() / 3);
   constexpr size_t MAX_I32 = static_cast<size_t>((std::numeric_limits<int32_t>::max)());
   if (nv_sz > MAX_IDX_3 || nt_sz > MAX_IDX_3 ||
-      input.volumes.size() > MAX_I32 || input.surfaces.size() > MAX_I32) {
+      input.volumes.size() > MAX_I32 || input.surfaces.size() > MAX_I32 ||
+      input.analytic_patches.size() > MAX_I32) {
     return false;
   }
 
   std::ofstream out(filename, std::ios::binary);
   if (!out) return false;
 
+  const uint32_t ver = has_patches ? AMC_VERSION_V2 : AMC_VERSION;
   int32_t n_verts = static_cast<int32_t>(nv_sz);
   int32_t n_tris = static_cast<int32_t>(nt_sz);
   int32_t n_vols = static_cast<int32_t>(input.volumes.size());
   int32_t n_surfs = static_cast<int32_t>(input.surfaces.size());
 
   out.write(AMC_MAGIC, 8);
-  detail::write_u32_le(out, AMC_VERSION);
+  detail::write_u32_le(out, ver);
   detail::write_i32_le(out, n_verts);
   detail::write_i32_le(out, n_tris);
   detail::write_i32_le(out, n_vols);
@@ -101,6 +108,27 @@ bool save_amc(const std::string& filename, const MeshInput& input) {
     if (!out) return false;
   }
 
+  if (has_patches) {
+    uint32_t n_patches = static_cast<uint32_t>(input.analytic_patches.size());
+    detail::write_u32_le(out, n_patches);
+    for (const auto& p : input.analytic_patches) {
+      detail::write_i32_le(out, p.surf_idx);
+      detail::write_u8(out, static_cast<uint8_t>(p.kind));
+      detail::write_u8(out, p.has_caps ? 1 : 0);
+      detail::write_u8(out, p.has_sector ? 1 : 0);
+      detail::write_u8(out, 0);
+      detail::write_f64_le_array(out, &p.sign_fwd, 1);
+      detail::write_f64_le_array(out, p.p0, 3);
+      detail::write_f64_le_array(out, p.ax, 3);
+      detail::write_f64_le_array(out, &p.r, 1);
+      detail::write_f64_le_array(out, &p.r_in, 1);
+      detail::write_f64_le_array(out, &p.len, 1);
+      detail::write_f64_le_array(out, p.sec_n0, 3);
+      detail::write_f64_le_array(out, p.sec_n1, 3);
+      if (!out) return false;
+    }
+  }
+
   return static_cast<bool>(out);
 }
 
@@ -117,7 +145,7 @@ bool load_amc(const std::string& filename, MeshInput& out, double length_multipl
   uint32_t ver = 0;
   in.read(magic, 8);
   if (!in || std::memcmp(magic, AMC_MAGIC, 8) != 0) return false;
-  if (!detail::read_u32_le(in, ver) || ver != AMC_VERSION) return false;
+  if (!detail::read_u32_le(in, ver) || (ver != AMC_VERSION && ver != AMC_VERSION_V2)) return false;
 
   int32_t n_verts = 0, n_tris = 0, n_vols = 0, n_surfs = 0;
   if (!detail::read_i32_le(in, n_verts) || !detail::read_i32_le(in, n_tris) ||
@@ -125,14 +153,16 @@ bool load_amc(const std::string& filename, MeshInput& out, double length_multipl
     return false;
   }
   constexpr int32_t MAX_IDX_3 = (std::numeric_limits<int32_t>::max)() / 3;
-  if (n_verts <= 0 || n_tris <= 0 || n_vols <= 0 || n_surfs <= 0 ||
-      n_verts > MAX_IDX_3 || n_tris > MAX_IDX_3) {
+  if (n_vols <= 0 || n_surfs <= 0 || n_verts < 0 || n_tris < 0 ||
+      n_verts > MAX_IDX_3 || n_tris > MAX_IDX_3 ||
+      (ver == AMC_VERSION && (n_verts == 0 || n_tris == 0)) ||
+      (n_tris > 0 && n_verts == 0)) {
     return false;
   }
 
   // Validate required fixed payload size against remaining file bytes before allocating
   uint64_t vert_bytes = 0, tri_bytes = 0, tsurf_bytes = 0, vol_hdr_bytes = 0, surf_bytes = 0;
-  uint64_t min_bytes = 28;
+  uint64_t min_bytes = (ver == AMC_VERSION_V2) ? 32 : 28;
   if (!detail::checked_mul_u64(static_cast<uint64_t>(n_verts), 24, vert_bytes) ||
       !detail::checked_mul_u64(static_cast<uint64_t>(n_tris), 12, tri_bytes) ||
       !detail::checked_mul_u64(static_cast<uint64_t>(n_tris), 4, tsurf_bytes) ||
@@ -147,7 +177,7 @@ bool load_amc(const std::string& filename, MeshInput& out, double length_multipl
     return false;
   }
 
-  uint64_t rem_mat_bytes = file_size - min_bytes;
+  uint64_t rem_tail_bytes = file_size - min_bytes;
 
   out = MeshInput{};
   out.vertices.resize(static_cast<size_t>(n_verts) * 3);
@@ -190,11 +220,11 @@ bool load_amc(const std::string& filename, MeshInput& out, double length_multipl
         !detail::read_u8(in, is_ic) ||
         !detail::read_u8(in, is_gy) ||
         !detail::read_u32_le(in, mlen) ||
-        static_cast<uint64_t>(mlen) > rem_mat_bytes) {
+        static_cast<uint64_t>(mlen) > rem_tail_bytes) {
       out = MeshInput{};
       return false;
     }
-    rem_mat_bytes -= static_cast<uint64_t>(mlen);
+    rem_tail_bytes -= static_cast<uint64_t>(mlen);
     out.volumes[i].is_implicit_complement = (is_ic != 0);
     out.volumes[i].is_graveyard = (is_gy != 0);
     if (mlen > 0) {
@@ -204,10 +234,6 @@ bool load_amc(const std::string& filename, MeshInput& out, double length_multipl
         return false;
       }
     }
-  }
-  if (rem_mat_bytes != 0) {
-    out = MeshInput{};
-    return false;
   }
 
   for (int32_t i = 0; i < n_surfs; ++i) {
@@ -226,6 +252,78 @@ bool load_amc(const std::string& filename, MeshInput& out, double length_multipl
       return false;
     }
     out.surfaces[i].bc = static_cast<BoundaryCondition>(bc);
+  }
+
+  if (ver == AMC_VERSION) {
+    if (rem_tail_bytes != 0) {
+      out = MeshInput{};
+      return false;
+    }
+  } else {
+    uint32_t n_patches = 0;
+    if (!detail::read_u32_le(in, n_patches)) {
+      out = MeshInput{};
+      return false;
+    }
+    uint64_t patch_bytes = 0;
+    if (n_patches == 0 && n_tris == 0) {
+      out = MeshInput{};
+      return false;
+    }
+    if (!detail::checked_mul_u64(n_patches, AMC_V2_PATCH_BYTES, patch_bytes) ||
+        patch_bytes != rem_tail_bytes) {
+      out = MeshInput{};
+      return false;
+    }
+    out.analytic_patches.resize(n_patches);
+    for (uint32_t i = 0; i < n_patches; ++i) {
+      AnalyticPatchMeta& p = out.analytic_patches[i];
+      uint8_t kind = 0, hc = 0, hs = 0, pad = 0;
+      if (!detail::read_i32_le(in, p.surf_idx) ||
+          !detail::read_u8(in, kind) ||
+          !detail::read_u8(in, hc) ||
+          !detail::read_u8(in, hs) ||
+          !detail::read_u8(in, pad) ||
+          !detail::read_f64_le_array(in, &p.sign_fwd, 1) ||
+          !detail::read_f64_le_array(in, p.p0, 3) ||
+          !detail::read_f64_le_array(in, p.ax, 3) ||
+          !detail::read_f64_le_array(in, &p.r, 1) ||
+          !detail::read_f64_le_array(in, &p.r_in, 1) ||
+          !detail::read_f64_le_array(in, &p.len, 1) ||
+          !detail::read_f64_le_array(in, p.sec_n0, 3) ||
+          !detail::read_f64_le_array(in, p.sec_n1, 3)) {
+        out = MeshInput{};
+        return false;
+      }
+      if (p.surf_idx < 0 || p.surf_idx >= n_surfs ||
+          kind < static_cast<uint8_t>(AnalyticKind::SPHERE) ||
+          kind > static_cast<uint8_t>(AnalyticKind::DISK)) {
+        out = MeshInput{};
+        return false;
+      }
+      p.kind = static_cast<AnalyticKind>(kind);
+      p.has_caps = (hc != 0);
+      p.has_sector = (hs != 0);
+
+      auto check_finite3 = [](const double a[3]) {
+        return std::isfinite(a[0]) && std::isfinite(a[1]) && std::isfinite(a[2]);
+      };
+      if (!std::isfinite(p.sign_fwd) || !check_finite3(p.p0) || !check_finite3(p.ax) ||
+          !std::isfinite(p.r) || !std::isfinite(p.r_in) || !std::isfinite(p.len) ||
+          !check_finite3(p.sec_n0) || !check_finite3(p.sec_n1)) {
+        out = MeshInput{};
+        return false;
+      }
+      if (length_multiplier != 1.0) {
+        for (int a = 0; a < 3; ++a) p.p0[a] *= length_multiplier;
+        p.r *= length_multiplier;
+        p.r_in *= length_multiplier;
+        p.len *= length_multiplier;
+        if (p.kind == AnalyticKind::REVOLUTION_Z) {
+          for (int a = 0; a < 3; ++a) p.ax[a] *= length_multiplier;
+        }
+      }
+    }
   }
 
   return static_cast<bool>(in);

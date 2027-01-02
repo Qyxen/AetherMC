@@ -72,7 +72,7 @@ void aethermc_destroy(AetherMCEngine* eng) {
   delete eng;
 }
 
-int32_t aethermc_build(
+int32_t build_impl(
     AetherMCEngine* eng,
     int32_t n_verts,
     const double* vertices,
@@ -87,18 +87,27 @@ int32_t aethermc_build(
     const int32_t* surf_global_ids,
     const int32_t* surf_fwd_vols,
     const int32_t* surf_bwd_vols,
-    const uint8_t* surf_bcs) {
+    const uint8_t* surf_bcs,
+    int32_t n_patches,
+    const AetherMCAnalyticPatch* patches) {
   constexpr int32_t MAX_IDX_3 = (std::numeric_limits<int32_t>::max)() / 3;
-  if (!eng || !vertices || !triangles || !tri_surf_idx || !surf_fwd_vols || !surf_bwd_vols ||
-      n_verts <= 0 || n_tris <= 0 || n_vols <= 0 || n_surfs <= 0 ||
-      n_verts > MAX_IDX_3 || n_tris > MAX_IDX_3) {
+  const bool has_patches = (n_patches > 0);
+  if (!eng || !surf_fwd_vols || !surf_bwd_vols ||
+      n_vols <= 0 || n_surfs <= 0 || n_verts < 0 || n_tris < 0 || n_patches < 0 ||
+      n_verts > MAX_IDX_3 || n_tris > MAX_IDX_3 ||
+      (!has_patches && (n_verts == 0 || n_tris == 0)) ||
+      (n_verts > 0 && !vertices) ||
+      (n_tris > 0 && (n_verts == 0 || !triangles || !tri_surf_idx)) ||
+      (has_patches && !patches)) {
     return 0;
   }
   try {
     aethermc::MeshInput in;
-    in.vertices.assign(vertices, vertices + static_cast<size_t>(n_verts) * 3);
-    in.triangles.assign(triangles, triangles + static_cast<size_t>(n_tris) * 3);
-    in.tri_surf_idx.assign(tri_surf_idx, tri_surf_idx + static_cast<size_t>(n_tris));
+    if (n_verts > 0) in.vertices.assign(vertices, vertices + static_cast<size_t>(n_verts) * 3);
+    if (n_tris > 0) {
+      in.triangles.assign(triangles, triangles + static_cast<size_t>(n_tris) * 3);
+      in.tri_surf_idx.assign(tri_surf_idx, tri_surf_idx + static_cast<size_t>(n_tris));
+    }
 
     in.volumes.resize(static_cast<size_t>(n_vols));
     for (int32_t i = 0; i < n_vols; ++i) {
@@ -118,10 +127,80 @@ int32_t aethermc_build(
       in.surfaces[i].bwd_vol_idx = surf_bwd_vols[i];
       in.surfaces[i].bc = static_cast<aethermc::BoundaryCondition>(bc_raw);
     }
+
+    if (has_patches) {
+      in.analytic_patches.resize(static_cast<size_t>(n_patches));
+      for (int32_t i = 0; i < n_patches; ++i) {
+        const AetherMCAnalyticPatch& src = patches[i];
+        aethermc::AnalyticPatchMeta& dst = in.analytic_patches[i];
+        dst.surf_idx = src.surf_idx;
+        dst.kind = static_cast<aethermc::AnalyticKind>(src.kind);
+        dst.has_caps = (src.has_caps != 0);
+        dst.has_sector = (src.has_sector != 0);
+        dst.sign_fwd = src.sign_fwd;
+        for (int a = 0; a < 3; ++a) {
+          dst.p0[a] = src.p0[a];
+          dst.ax[a] = src.ax[a];
+          dst.sec_n0[a] = src.sec_n0[a];
+          dst.sec_n1[a] = src.sec_n1[a];
+        }
+        dst.r = src.r;
+        dst.r_in = src.r_in;
+        dst.len = src.len;
+      }
+    }
     return eng->impl.build(in) ? 1 : 0;
   } catch (...) {
     return 0;
   }
+}
+
+int32_t aethermc_build(
+    AetherMCEngine* eng,
+    int32_t n_verts,
+    const double* vertices,
+    int32_t n_tris,
+    const int32_t* triangles,
+    const int32_t* tri_surf_idx,
+    int32_t n_vols,
+    const int32_t* vol_global_ids,
+    const int8_t* vol_is_ic,
+    const int8_t* vol_is_graveyard,
+    int32_t n_surfs,
+    const int32_t* surf_global_ids,
+    const int32_t* surf_fwd_vols,
+    const int32_t* surf_bwd_vols,
+    const uint8_t* surf_bcs) {
+  return build_impl(
+      eng, n_verts, vertices, n_tris, triangles, tri_surf_idx,
+      n_vols, vol_global_ids, vol_is_ic, vol_is_graveyard,
+      n_surfs, surf_global_ids, surf_fwd_vols, surf_bwd_vols, surf_bcs,
+      0, nullptr);
+}
+
+int32_t aethermc_build_analytic(
+    AetherMCEngine* eng,
+    int32_t n_verts,
+    const double* vertices,
+    int32_t n_tris,
+    const int32_t* triangles,
+    const int32_t* tri_surf_idx,
+    int32_t n_vols,
+    const int32_t* vol_global_ids,
+    const int8_t* vol_is_ic,
+    const int8_t* vol_is_graveyard,
+    int32_t n_surfs,
+    const int32_t* surf_global_ids,
+    const int32_t* surf_fwd_vols,
+    const int32_t* surf_bwd_vols,
+    const uint8_t* surf_bcs,
+    int32_t n_patches,
+    const AetherMCAnalyticPatch* patches) {
+  return build_impl(
+      eng, n_verts, vertices, n_tris, triangles, tri_surf_idx,
+      n_vols, vol_global_ids, vol_is_ic, vol_is_graveyard,
+      n_surfs, surf_global_ids, surf_fwd_vols, surf_bwd_vols, surf_bcs,
+      n_patches, patches);
 }
 
 AetherMCRayHit aethermc_ray_fire(

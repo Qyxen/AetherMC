@@ -55,6 +55,22 @@ AetherMCConfig aethermc_default_config(void);
 AetherMCEngine* aethermc_create(const AetherMCConfig* cfg);
 void aethermc_destroy(AetherMCEngine* eng);
 
+typedef struct AetherMCAnalyticPatch {
+  int32_t surf_idx;
+  uint8_t kind;       // 1=SPHERE, 2=GCYL, 3=REVOLUTION_Z, 4=DISK
+  uint8_t has_caps;
+  uint8_t has_sector;
+  uint8_t pad;
+  double sign_fwd;
+  double p0[3];
+  double ax[3];
+  double r;
+  double r_in;
+  double len;
+  double sec_n0[3];
+  double sec_n1[3];
+} AetherMCAnalyticPatch;
+
 // Build engine from flat geometry & topology arrays (returns 1 on success, 0 on failure)
 int32_t aethermc_build(
     AetherMCEngine* eng,
@@ -72,6 +88,26 @@ int32_t aethermc_build(
     const int32_t* surf_fwd_vols,    // n_surfs
     const int32_t* surf_bwd_vols,    // n_surfs
     const uint8_t* surf_bcs);        // n_surfs (nullable: 0=trans, 1=vac, 2=refl)
+
+// Build engine from flat geometry arrays plus explicit analytic patches (allows n_verts=0, n_tris=0)
+int32_t aethermc_build_analytic(
+    AetherMCEngine* eng,
+    int32_t n_verts,
+    const double* vertices,
+    int32_t n_tris,
+    const int32_t* triangles,
+    const int32_t* tri_surf_idx,
+    int32_t n_vols,
+    const int32_t* vol_global_ids,
+    const int8_t* vol_is_ic,
+    const int8_t* vol_is_graveyard,
+    int32_t n_surfs,
+    const int32_t* surf_global_ids,
+    const int32_t* surf_fwd_vols,
+    const int32_t* surf_bwd_vols,
+    const uint8_t* surf_bcs,
+    int32_t n_patches,
+    const AetherMCAnalyticPatch* patches);
 
 // Single-ray query
 AetherMCRayHit aethermc_ray_fire(

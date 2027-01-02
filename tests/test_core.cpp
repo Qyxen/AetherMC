@@ -163,6 +163,55 @@ int main() {
   }
   std::remove(amc_path.c_str());
 
+  // Zero-triangle pure analytic .amc v2 + aethermc_build_analytic test
+  {
+    aethermc::MeshInput am;
+    am.volumes = {
+        {1, "fuel", false, false},
+        {2, "water", false, false},
+        {3, "void", true, false},
+    };
+    am.surfaces = {
+        {1, 0, 1, aethermc::BoundaryCondition::TRANSMISSION},
+        {2, 1, 2, aethermc::BoundaryCondition::VACUUM},
+    };
+    aethermc::AnalyticPatchMeta sp0{};
+    sp0.surf_idx = 0; sp0.kind = aethermc::AnalyticKind::SPHERE; sp0.sign_fwd = 1.0; sp0.r = 3.0;
+    aethermc::AnalyticPatchMeta sp1{};
+    sp1.surf_idx = 1; sp1.kind = aethermc::AnalyticKind::SPHERE; sp1.sign_fwd = 1.0; sp1.r = 5.0;
+    am.analytic_patches = {sp0, sp1};
+
+    const std::string v2_path = "/tmp/test_core_v2.amc";
+    CORE_CHECK(aethermc::save_amc(v2_path, am), "save_amc v2 zero-tri failed");
+    aethermc::MeshInput am_in;
+    CORE_CHECK(aethermc::load_amc(v2_path, am_in, 2.0), "load_amc v2 failed");
+    CORE_CHECK(am_in.analytic_patches.size() == 2, "load_amc v2 patch count mismatch");
+    CORE_CHECK(std::abs(am_in.analytic_patches[0].r - 6.0) < 1e-12, "load_amc v2 radius scaling mismatch");
+
+    aethermc::Engine aeng;
+    CORE_CHECK(aeng.build(am), "Engine::build zero-tri analytic failed");
+    CORE_CHECK(aeng.is_watertight(), "Pure analytic CSG engine must be watertight");
+    CORE_CHECK(std::abs(aeng.measure_volume(0) - (4.0 / 3.0) * M_PI * 27.0) < 1e-9, "Analytic sphere volume mismatch");
+    double p0[3] = {0.0, 0.0, 0.0}, p1[3] = {4.0, 0.0, 0.0}, d[3] = {1.0, 0.0, 0.0};
+    CORE_CHECK(aeng.find_volume(p0) == 0 && aeng.find_volume(p1) == 1, "Analytic find_volume mismatch");
+    auto h = aeng.ray_fire(0, p0, d);
+    CORE_CHECK(h.surf_idx == 0 && h.next_vol_idx == 1 && std::abs(h.dist - 3.0) < 1e-12, "Analytic ray_fire mismatch");
+
+    AetherMCEngine* ce2 = aethermc_create(nullptr);
+    int32_t fwd[2] = {0, 1}, bwd[2] = {1, 2};
+    uint8_t bcs[2] = {0, 1};
+    int8_t ic[3] = {0, 0, 1};
+    AetherMCAnalyticPatch cp[2]{};
+    cp[0].surf_idx = 0; cp[0].kind = 1; cp[0].sign_fwd = 1.0; cp[0].r = 3.0;
+    cp[1].surf_idx = 1; cp[1].kind = 1; cp[1].sign_fwd = 1.0; cp[1].r = 5.0;
+    CORE_CHECK(aethermc_build_analytic(ce2, 0, nullptr, 0, nullptr, nullptr,
+                                       3, nullptr, ic, nullptr,
+                                       2, nullptr, fwd, bwd, bcs, 2, cp) == 1,
+               "aethermc_build_analytic failed");
+    aethermc_destroy(ce2);
+    std::remove(v2_path.c_str());
+  }
+
   std::cout << "test_core PASSED (zero MOAB/DAGMC dependencies, 10000/10000 batch rays valid)\n";
   return 0;
 }

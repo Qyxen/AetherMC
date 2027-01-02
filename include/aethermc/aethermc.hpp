@@ -49,12 +49,28 @@ struct SurfaceMeta {
   BoundaryCondition bc = BoundaryCondition::TRANSMISSION;
 };
 
+struct AnalyticPatchMeta {
+  int32_t surf_idx = -1;
+  AnalyticKind kind = AnalyticKind::FREEFORM;
+  bool has_caps = false;
+  bool has_sector = false;
+  double sign_fwd = 1.0; // +1 if fwd_vol is inside surface (normal fwd->bwd), -1 if outside
+  double p0[3] = {0.0, 0.0, 0.0};
+  double ax[3] = {0.0, 0.0, 1.0};
+  double r = 0.0;
+  double r_in = 0.0;
+  double len = 0.0;
+  double sec_n0[3] = {0.0, 0.0, 0.0};
+  double sec_n1[3] = {0.0, 0.0, 0.0};
+};
+
 struct MeshInput {
   std::vector<double> vertices;      // 3 * N_verts: [x0,y0,z0, x1,y1,z1, ...]
   std::vector<int32_t> triangles;    // 3 * N_tris:  [v0,v1,v2, ...] (0-based vertex indices)
   std::vector<int32_t> tri_surf_idx; // N_tris:      0-based surface index per triangle
   std::vector<VolumeMeta> volumes;   // N_vols
   std::vector<SurfaceMeta> surfaces; // N_surfs
+  std::vector<AnalyticPatchMeta> analytic_patches; // Optional exact analytic surface patches
 };
 
 // =============================================================================

@@ -111,7 +111,9 @@ public:
 
   void clear();
   bool distill(const MeshInput& input, double rel_tol = 1e-4);
+  bool build_direct(const MeshInput& input);
 
+  const AnalyticSurf& surface(int32_t surf_idx) const { return surfs_[surf_idx]; }
   bool empty() const { return num_distilled_surfs_ == 0; }
   bool is_distilled(int32_t surf_idx) const {
     return surf_idx >= 0 && surf_idx < static_cast<int32_t>(surfs_.size()) &&
@@ -198,6 +200,8 @@ private:
   std::vector<FrustumPack8> g_fr_packs_;
   std::vector<ASDBVH8Node> g_disk_nodes_;
   std::vector<DiskPack8> g_disk_packs_;
+
+  bool build_hierarchies(int32_t nv, int32_t ns);
 
   int32_t num_distilled_surfs_ = 0;
   int64_t num_distilled_tris_ = 0;
