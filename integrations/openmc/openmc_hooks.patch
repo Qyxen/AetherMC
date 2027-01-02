@@ -555,3 +555,133 @@ index 7a11c9e..91d0e2f 100644
    // write unstructured mesh tally files
    write_unstructured_mesh_results();
  #endif
+diff --git a/openmc/settings.py b/openmc/settings.py
+index 1111111..2222222 100644
+--- a/openmc/settings.py
++++ b/openmc/settings.py
+@@ -1472,7 +1472,7 @@ class Settings:
+                     cv.check_type('mesh', mesh, MeshBase)
+                     cv.check_type('domains', domains, Iterable)
+                     valid_types = (openmc.Material,
+-                                   openmc.Cell, openmc.Universe)
++                                   openmc.Cell, openmc.UniverseBase)
+                     for domain in domains:
+                         if not isinstance(domain, valid_types):
+                             raise ValueError(
+@@ -2093,8 +2093,10 @@ class Settings:
+                         for domain in domains:
+                             domain_elem = ET.SubElement(mesh_elem, 'domain')
+                             domain_elem.set('id', str(domain.id))
+-                            domain_elem.set(
+-                                'type', domain.__class__.__name__.lower())
++                            domain_type = (
++                                'universe' if isinstance(domain, openmc.UniverseBase)
++                                else domain.__class__.__name__.lower())
++                            domain_elem.set('type', domain_type)
+                         if mesh_memo is not None and mesh.id not in mesh_memo:
+-                            domain_elem.set('type', domain.__class__.__name__.lower())
++                            domain_elem.set('type', domain_type)
+                         # See if a <mesh> element already exists -- if not, add it
+diff --git a/include/openmc/random_ray/random_ray.h b/include/openmc/random_ray/random_ray.h
+index 1111111..2222222 100644
+--- a/include/openmc/random_ray/random_ray.h
++++ b/include/openmc/random_ray/random_ray.h
+@@ -57,7 +57,11 @@ struct RayBufferContainer {
+   moab::EntityHandle handles[MAX_N_HANDLES];
+   int n_handles; // Actual number of valid handles (may be less than
+                  // MAX_N_HANDLES)
+ #endif
++#ifdef OPENMC_AETHERMC_ENABLED
++  int32_t aether_last_tri {-1};
++  int32_t aether_next_cell {-1};
++#endif
+ };
+ 
+ // Container for MPI exchange
+@@ -88,7 +92,11 @@ struct RayExchangeData {
+   moab::EntityHandle handles[MAX_N_HANDLES];
+   int n_handles; // Actual number of valid handles (may be less than
+                  // MAX_N_HANDLES)
+ #endif
++#ifdef OPENMC_AETHERMC_ENABLED
++  int32_t aether_last_tri {-1};
++  int32_t aether_next_cell {-1};
++#endif
+ };
+ 
+ // Forward declare
+@@ -176,6 +184,9 @@ private:
+   bool entry_is_active_ {false};
+   int n_segments_done_ {0};
+   int n_segments_to_skip_ {0};
++#ifdef OPENMC_AETHERMC_ENABLED
++  int32_t entry_aether_last_tri_ {-1};
++#endif
+ }; // class RandomRay
+ 
+ } // namespace openmc
+diff --git a/src/random_ray/random_ray.cpp b/src/random_ray/random_ray.cpp
+index 1111111..2222222 100644
+--- a/src/random_ray/random_ray.cpp
++++ b/src/random_ray/random_ray.cpp
+@@ -291,6 +291,10 @@ void RandomRay::event_advance_ray()
+   if (settings::check_overlaps)
+     check_cell_overlap(*this);
+ 
++#ifdef OPENMC_AETHERMC_ENABLED
++  entry_aether_last_tri_ = aether_last_tri();
++#endif
++
+   // Find the distance to the nearest boundary
+   boundary() = distance_to_boundary(*this);
+   double distance = boundary().distance();
+@@ -461,6 +465,10 @@ void RandomRay::attenuate_flux(double distance, bool is_active, double offset)
+ #ifdef OPENMC_DAGMC_ENABLED
+     history().rollback_last_intersection();
+ #endif
++#ifdef OPENMC_AETHERMC_ENABLED
++    aether_last_tri() = entry_aether_last_tri_;
++    aether_next_cell() = -1;
++#endif
+     pack_ray_for_buffer(entry_distance_travelled_, entry_is_active_);
+     wgt() = 0.0;
+   }
+@@ -953,7 +961,11 @@ void RandomRay::restart_ray(FlatSourceDomain* domain, RayExchangeData& data,
+   for (int i = data.n_handles - 1; i >= 0; i--) {
+     history().add_entity(data.handles[i]);
+   }
+ #endif
++#ifdef OPENMC_AETHERMC_ENABLED
++  aether_last_tri() = data.aether_last_tri;
++  aether_next_cell() = data.aether_next_cell;
++#endif
+ 
+   // Set particle type and energy (for random ray, these are not actually used)
+   type() = ParticleType::neutron();
+@@ -1178,7 +1190,11 @@ void RandomRay::pack_ray_for_buffer(
+       break;
+     }
+   }
+ #endif
++#ifdef OPENMC_AETHERMC_ENABLED
++  exchange_data_.aether_last_tri = aether_last_tri();
++  exchange_data_.aether_next_cell = aether_next_cell();
++#endif
+ }
+ 
+ SourceSite RandomRay::sample_s2()
+diff --git a/src/random_ray/ray_bank.cpp b/src/random_ray/ray_bank.cpp
+index 1111111..2222222 100644
+--- a/src/random_ray/ray_bank.cpp
++++ b/src/random_ray/ray_bank.cpp
+@@ -86,6 +86,10 @@ void RayBank::add_ray_to_buffer(RandomRay& ray, int rank)
+   std::memcpy(
+     rd.handles, rbc.handles, MAX_N_HANDLES * sizeof(moab::EntityHandle));
+ #endif
++#ifdef OPENMC_AETHERMC_ENABLED
++  rd.aether_last_tri = rbc.aether_last_tri;
++  rd.aether_next_cell = rbc.aether_next_cell;
++#endif
+ 
+   buffers.ray_data.push_back(rd);
+
