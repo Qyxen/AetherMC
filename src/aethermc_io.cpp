@@ -455,6 +455,7 @@ bool load_h5m(const std::string& filename, MeshInput& out, double length_multipl
   std::unordered_map<uint64_t, std::string> vol_material;
   std::set<uint64_t> vol_is_graveyard;
   std::unordered_map<uint64_t, BoundaryCondition> surf_bc;
+  std::string ic_material = "void";
   std::vector<uint64_t> members;
 
   for (const auto& kv : category) {
@@ -473,7 +474,13 @@ bool load_h5m(const std::string& filename, MeshInput& out, double length_multipl
         std::string mat = trim_str(gname.substr(4));
         size_t slash = mat.find('/');
         if (slash != std::string::npos) mat = trim_str(mat.substr(0, slash));
-        bool is_gy_mat = (to_lower_str(mat) == "graveyard");
+        std::string mat_low = to_lower_str(mat);
+        if (mat_low.size() > 5 && mat_low.compare(mat_low.size() - 5, 5, "_comp") == 0) {
+          std::string base = trim_str(mat.substr(0, mat.size() - 5));
+          if (!base.empty() && ic_material == "void") ic_material = base;
+          continue;
+        }
+        bool is_gy_mat = (mat_low == "graveyard");
         for (uint64_t m : members) {
           if (is_gy_mat) {
             vol_is_graveyard.insert(m);
@@ -552,7 +559,7 @@ bool load_h5m(const std::string& filename, MeshInput& out, double length_multipl
     vm.is_implicit_complement = (vh == ic_handle);
     vm.material = vol_material.count(vh)
         ? vol_material[vh]
-        : (vm.is_implicit_complement ? "void" : "");
+        : (vm.is_implicit_complement ? ic_material : "");
     vm.is_graveyard = (vol_is_graveyard.count(vh) > 0);
     if (vm.is_implicit_complement) ic_idx = static_cast<int32_t>(i);
     out.volumes.push_back(std::move(vm));
@@ -561,7 +568,7 @@ bool load_h5m(const std::string& filename, MeshInput& out, double length_multipl
     ic_idx = static_cast<int32_t>(out.volumes.size());
     VolumeMeta icm;
     icm.global_id = max_gid + 1;
-    icm.material = "void";
+    icm.material = ic_material;
     icm.is_implicit_complement = true;
     icm.is_graveyard = false;
     out.volumes.push_back(std::move(icm));

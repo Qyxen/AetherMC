@@ -137,6 +137,7 @@ def load_h5m_arrays(
         vol_material: dict[int, str] = {}
         vol_is_graveyard: set[int] = set()
         surf_bc: dict[int, BoundaryCondition] = {}
+        ic_material = "void"
 
         for h, cat in category.items():
             if cat.lower() != "group":
@@ -156,7 +157,13 @@ def load_h5m_arrays(
                     mat = gname[4:].strip()
                     if "/" in mat:
                         mat = mat.split("/", 1)[0].strip()
-                    is_gy_mat = mat.lower() == "graveyard"
+                    mat_low = mat.lower()
+                    if mat_low.endswith("_comp"):
+                        base = mat[:-5].strip()
+                        if base and ic_material == "void":
+                            ic_material = base
+                        continue
+                    is_gy_mat = mat_low == "graveyard"
                     for m in members:
                         mh = int(m)
                         if is_gy_mat:
@@ -222,7 +229,7 @@ def load_h5m_arrays(
                 VolumeInfo(
                     vol_idx=ic_idx,
                     global_id=max_gid + 1,
-                    material="void",
+                    material=ic_material,
                     is_implicit_complement=True,
                     is_graveyard=False,
                 )
@@ -233,7 +240,7 @@ def load_h5m_arrays(
                 VolumeInfo(
                     vol_idx=i,
                     global_id=int(global_id.get(vh, i + 1)),
-                    material=vol_material.get(vh, "void" if vh == ic_handle else ""),
+                    material=vol_material.get(vh, ic_material if vh == ic_handle else ""),
                     is_implicit_complement=(vh == ic_handle),
                     is_graveyard=(vh in vol_is_graveyard),
                 )

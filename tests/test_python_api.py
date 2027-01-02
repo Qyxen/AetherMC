@@ -429,6 +429,67 @@ class TestAetherMCH5M(unittest.TestCase):
                 self.assertEqual(int(np.sum(surfs < 0)), 0, f"Missed ray in {fp.name}")
                 self.assertTrue(np.all(np.isfinite(dists)))
 
+    def test_h5m_implicit_complement_comp_material(self):
+        import h5py
+
+        with tempfile.TemporaryDirectory() as td:
+            p = Path(td) / "ic_comp.h5m"
+            v, t = _make_box(-1.0, 1.0, -1.0, 1.0, -1.0, 1.0)
+            # Handles: nodes 1..8, tris 9..20, sets 21..25 (vol, gy, surf, grp_gy, grp_comp)
+            with h5py.File(p, "w") as f:
+                tstt = f.create_group("tstt")
+                nodes = tstt.create_group("nodes")
+                coords = nodes.create_dataset("coordinates", data=v)
+                coords.attrs["start_id"] = np.uint64(1)
+
+                elems = tstt.create_group("elements")
+                tri3 = elems.create_group("Tri3")
+                conn = tri3.create_dataset("connectivity", data=(t.astype(np.uint64) + 1))
+                conn.attrs["start_id"] = np.uint64(9)
+
+                sets = tstt.create_group("sets")
+                # sets: 21=vol1, 22=gy, 23=surf1 (missing bwd -> triggers implicit complement), 24=mat:Graveyard, 25=mat:water_comp
+                contents = np.concatenate([np.arange(9, 21, dtype=np.uint64), np.array([22, 22], dtype=np.uint64)])
+                s_list = np.array([
+                    [-1, -1, -1, 0],
+                    [-1, -1, -1, 0],
+                    [11, -1, -1, 0],
+                    [12, -1, -1, 0],
+                    [13, -1, -1, 0],
+                ], dtype=np.int64)
+                ds_list = sets.create_dataset("list", data=s_list)
+                ds_list.attrs["start_id"] = np.uint64(21)
+                sets.create_dataset("contents", data=contents)
+
+                tags = tstt.create_group("tags")
+                gd = tags.create_group("GEOM_DIMENSION")
+                gd.create_dataset("id_list", data=np.array([21, 22, 23], dtype=np.uint64))
+                gd.create_dataset("values", data=np.array([3, 3, 2], dtype=np.int32))
+
+                gid = tags.create_group("GLOBAL_ID")
+                gid.create_dataset("id_list", data=np.array([21, 22, 23], dtype=np.uint64))
+                gid.create_dataset("values", data=np.array([1, 2, 1], dtype=np.int32))
+
+                cat = tags.create_group("CATEGORY")
+                cat.create_dataset("id_list", data=np.array([21, 22, 23, 24, 25], dtype=np.uint64))
+                cat.create_dataset("values", data=np.array([b"Volume", b"Volume", b"Surface", b"Group", b"Group"], dtype="S32"))
+
+                nm = tags.create_group("NAME")
+                nm.create_dataset("id_list", data=np.array([24, 25], dtype=np.uint64))
+                nm.create_dataset("values", data=np.array([b"mat:Graveyard", b"mat:water_comp"], dtype="S32"))
+
+                s2 = tags.create_group("GEOM_SENSE_2")
+                s2.create_dataset("id_list", data=np.array([23], dtype=np.uint64))
+                s2.create_dataset("values", data=np.array([[21, 0]], dtype=np.uint64))
+
+            _, _, _, volumes, _ = aethermc.load_h5m_arrays(p)
+            ic_vols = [vol for vol in volumes if vol.is_implicit_complement]
+            self.assertEqual(len(ic_vols), 1)
+            self.assertEqual(ic_vols[0].material, "water")
+            gy_vols = [vol for vol in volumes if vol.is_graveyard]
+            self.assertEqual(len(gy_vols), 1)
+            self.assertEqual(gy_vols[0].material, "graveyard")
+
     def test_h5m_dense_geom_sense_2_cpp_and_python(self):
         import ctypes
         import h5py
