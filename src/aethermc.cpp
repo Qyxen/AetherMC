@@ -933,6 +933,115 @@ bool Engine::build(const MeshInput& input) {
     sd.bc = input.surfaces[i].bc;
   }
 
+  // Topological per-volume watertightness check:
+  // Canonicalize coincident CAD/DAGMC seam vertices (roundoff-level coincidence ~1e-14 cm
+  // across separate surface meshes in Cubit/MOAB .h5m) via an O(N log N) 1D sweep,
+  // then verify every oriented half-edge (u -> v) on each closed shell pairs with (v -> u).
+  {
+    double gmn[3] = {INF_D, INF_D, INF_D}, gmx[3] = {-INF_D, -INF_D, -INF_D};
+    for (int32_t v = 0; v < n_verts; ++v) {
+      for (int a = 0; a < 3; ++a) {
+        double c = input.vertices[3 * v + a];
+        if (c < gmn[a]) gmn[a] = c;
+        if (c > gmx[a]) gmx[a] = c;
+      }
+    }
+    double gdx = gmx[0] - gmn[0], gdy = gmx[1] - gmn[1], gdz = gmx[2] - gmn[2];
+    double gdiag = std::sqrt(gdx * gdx + gdy * gdy + gdz * gdz);
+    double weld_tol = std::max(1e-10 * gdiag, 1e-9);
+    double weld_tol2 = weld_tol * weld_tol;
+
+    std::vector<int32_t> order(n_verts);
+    for (int32_t i = 0; i < n_verts; ++i) order[i] = i;
+    std::sort(order.begin(), order.end(), [&](int32_t a, int32_t b) {
+      return input.vertices[3 * a] < input.vertices[3 * b];
+    });
+    std::vector<int32_t> canon_id(n_verts);
+    for (int32_t i = 0; i < n_verts; ++i) {
+      int32_t vi = order[i];
+      const double* p = &input.vertices[3 * vi];
+      int32_t rep = vi;
+      for (int32_t j = i - 1; j >= 0; --j) {
+        int32_t vj = order[j];
+        if (p[0] - input.vertices[3 * vj] > weld_tol) break;
+        int32_t cand = canon_id[vj];
+        const double* q = &input.vertices[3 * cand];
+        double dx = p[0] - q[0], dy = p[1] - q[1], dz = p[2] - q[2];
+        if (std::abs(dx) <= weld_tol && std::abs(dy) <= weld_tol && std::abs(dz) <= weld_tol &&
+            (dx * dx + dy * dy + dz * dz) <= weld_tol2) {
+          rep = cand;
+          break;
+        }
+      }
+      canon_id[vi] = rep;
+    }
+
+    struct HalfEdgeRec {
+      uint64_t edge;
+      int32_t dir;
+    };
+    std::vector<std::vector<HalfEdgeRec>> vol_edges(n_vols);
+    for (int32_t t = 0; t < n_tris; ++t) {
+      int32_t s_idx = input.tri_surf_idx[t];
+      if (s_idx < 0 || s_idx >= n_surfs) continue;
+      int32_t i0 = input.triangles[3 * t + 0];
+      int32_t i1 = input.triangles[3 * t + 1];
+      int32_t i2 = input.triangles[3 * t + 2];
+      if (i0 < 0 || i0 >= n_verts || i1 < 0 || i1 >= n_verts || i2 < 0 || i2 >= n_verts) continue;
+      const auto& sd = surfaces_[s_idx];
+      int32_t vs[3] = {canon_id[i0], canon_id[i1], canon_id[i2]};
+      auto emit_tri = [&](int32_t vol_idx, int32_t sign) {
+        if (vol_idx < 0 || vol_idx >= n_vols) return;
+        auto& dst = vol_edges[vol_idx];
+        for (int e = 0; e < 3; ++e) {
+          int32_t a = vs[e];
+          int32_t b = vs[(e + 1) % 3];
+          if (a == b) continue;
+          int32_t lo = (a < b) ? a : b;
+          int32_t hi = (a < b) ? b : a;
+          uint64_t key = (static_cast<uint64_t>(static_cast<uint32_t>(lo)) << 32) |
+                         static_cast<uint32_t>(hi);
+          int32_t dir = (a < b) ? sign : -sign;
+          dst.push_back({key, dir});
+        }
+      };
+      emit_tri(sd.fwd_vol_idx, +1);
+      if (sd.bwd_vol_idx != sd.fwd_vol_idx) {
+        emit_tri(sd.bwd_vol_idx, -1);
+      }
+    }
+
+    int32_t non_wt_count = 0;
+#pragma omp parallel for schedule(dynamic, 1) reduction(+ : non_wt_count)
+    for (int32_t v = 0; v < n_vols; ++v) {
+      auto& edges = vol_edges[v];
+      bool wt = !edges.empty();
+      if (wt) {
+        std::sort(edges.begin(), edges.end(),
+                  [](const HalfEdgeRec& a, const HalfEdgeRec& b) { return a.edge < b.edge; });
+        size_t i = 0;
+        while (i < edges.size()) {
+          uint64_t cur = edges[i].edge;
+          int64_t balance = 0;
+          size_t cnt = 0;
+          while (i < edges.size() && edges[i].edge == cur) {
+            balance += edges[i].dir;
+            ++cnt;
+            ++i;
+          }
+          if (balance != 0 || (cnt & 1U) != 0) {
+            wt = false;
+            break;
+          }
+        }
+      }
+      volumes_[v].is_watertight = wt;
+      if (!wt) non_wt_count++;
+      std::vector<HalfEdgeRec>().swap(edges);
+    }
+    stats_.num_non_watertight_volumes = non_wt_count;
+  }
+
   // Pillar 5: Automatic Per-Surface Analytic Surface Distillation (Aether-ASD)
   bool use_asd = cfg_.enable_analytic_surfaces;
   if (const char* env_asd = std::getenv("AETHERMC_ANALYTIC")) {
@@ -1074,7 +1183,7 @@ bool Engine::build(const MeshInput& input) {
     int ins_cnt = 0;
 #pragma omp parallel for schedule(dynamic, 1) reduction(+ : ins_cnt)
     for (int v = 0; v < n_vols; ++v) {
-      if (volumes_[v].num_tris == 0 || volumes_[v].has_analytic ||
+      if (!volumes_[v].is_watertight || volumes_[v].num_tris == 0 || volumes_[v].has_analytic ||
           volumes_[v].is_implicit_complement || volumes_[v].is_graveyard)
         continue;
       compute_inscribed_primitives(volumes_[v], per_vol_tris[v]);
@@ -1274,7 +1383,8 @@ void Engine::build_single_volume(
     vd.accel_type = VolumeAccelType::BVH8;
   }
 
-  if (cfg_.enable_convex_fastpath && !vd.has_analytic && !vd.is_implicit_complement && !vd.is_graveyard) {
+  if (cfg_.enable_convex_fastpath && vd.is_watertight && !vd.has_analytic &&
+      !vd.is_implicit_complement && !vd.is_graveyard) {
     if (try_build_convex(vd, tris, out.plane_packs)) {
       vd.accel_type = VolumeAccelType::CONVEX_PLANES;
     }
@@ -1632,7 +1742,7 @@ void Engine::build_csdf_grid() {
     }
     for (size_t i = 0; i < volumes_.size(); ++i) {
       bool simple_ana = (volumes_[i].num_tris == 0 && asd_.volume_is_simple_analytic(static_cast<int32_t>(i)));
-      volumes_[i].use_csdf = (!simple_ana && vol_interior_cnt[i] >= 64);
+      volumes_[i].use_csdf = (volumes_[i].is_watertight && !simple_ana && vol_interior_cnt[i] >= 64);
     }
   }
   stats_.csdf_nx = csdf_nx_; stats_.csdf_ny = csdf_ny_; stats_.csdf_nz = csdf_nz_;

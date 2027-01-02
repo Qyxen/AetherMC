@@ -225,6 +225,14 @@ int32_t aethermc_volume_is_graveyard(const AetherMCEngine* eng, int32_t vol_idx)
   return eng->impl.volume(vol_idx).is_graveyard ? 1 : 0;
 }
 
+int32_t aethermc_volume_is_watertight(const AetherMCEngine* eng, int32_t vol_idx) {
+  return (eng && eng->impl.volume_is_watertight(vol_idx)) ? 1 : 0;
+}
+
+int32_t aethermc_is_watertight(const AetherMCEngine* eng) {
+  return (eng && eng->impl.is_watertight()) ? 1 : 0;
+}
+
 int32_t aethermc_surface_global_id(const AetherMCEngine* eng, int32_t surf_idx) {
   return eng->impl.surface(surf_idx).global_id;
 }
@@ -261,6 +269,7 @@ AetherMCStats aethermc_stats(const AetherMCEngine* eng) {
   out.build_time_csdf_ms = s.build_time_csdf_ms;
   out.build_time_total_ms = s.build_time_total_ms;
   out.memory_bytes = static_cast<uint64_t>(s.memory_bytes);
+  out.num_non_watertight_volumes = s.num_non_watertight_volumes;
   return out;
 }
 

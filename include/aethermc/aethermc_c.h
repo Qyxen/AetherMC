@@ -47,6 +47,7 @@ typedef struct AetherMCStats {
   double build_time_csdf_ms;
   double build_time_total_ms;
   uint64_t memory_bytes;
+  int32_t num_non_watertight_volumes;
 } AetherMCStats;
 
 AetherMCConfig aethermc_default_config(void);
@@ -158,6 +159,8 @@ int32_t aethermc_volume_global_id(const AetherMCEngine* eng, int32_t vol_idx);
 const char* aethermc_volume_material(const AetherMCEngine* eng, int32_t vol_idx);
 int32_t aethermc_volume_is_implicit_complement(const AetherMCEngine* eng, int32_t vol_idx);
 int32_t aethermc_volume_is_graveyard(const AetherMCEngine* eng, int32_t vol_idx);
+int32_t aethermc_volume_is_watertight(const AetherMCEngine* eng, int32_t vol_idx);
+int32_t aethermc_is_watertight(const AetherMCEngine* eng);
 
 int32_t aethermc_surface_global_id(const AetherMCEngine* eng, int32_t surf_idx);
 uint8_t aethermc_surface_bc(const AetherMCEngine* eng, int32_t surf_idx);

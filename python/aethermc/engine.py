@@ -68,6 +68,7 @@ class BuildStats:
     build_time_csdf_ms: float
     build_time_total_ms: float
     memory_bytes: int
+    num_non_watertight_volumes: int = 0
 
 
 @dataclass(frozen=True)
@@ -348,6 +349,13 @@ class Engine:
         self._lib.aethermc_volume_bbox(self._handle, int(vol_idx), mn, mx)
         return np.array([mn[0], mn[1], mn[2]]), np.array([mx[0], mx[1], mx[2]])
 
+    def volume_is_watertight(self, vol_idx: int) -> bool:
+        return bool(self._lib.aethermc_volume_is_watertight(self._handle, int(vol_idx)))
+
+    @property
+    def is_watertight(self) -> bool:
+        return bool(self._lib.aethermc_is_watertight(self._handle))
+
     def stats(self) -> BuildStats:
         s = self._lib.aethermc_stats(self._handle)
         return BuildStats(
@@ -366,4 +374,5 @@ class Engine:
             build_time_csdf_ms=s.build_time_csdf_ms,
             build_time_total_ms=s.build_time_total_ms,
             memory_bytes=s.memory_bytes,
+            num_non_watertight_volumes=s.num_non_watertight_volumes,
         )

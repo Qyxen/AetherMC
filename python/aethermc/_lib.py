@@ -49,6 +49,7 @@ class CStats(ctypes.Structure):
         ("build_time_csdf_ms", ctypes.c_double),
         ("build_time_total_ms", ctypes.c_double),
         ("memory_bytes", ctypes.c_uint64),
+        ("num_non_watertight_volumes", ctypes.c_int32),
     ]
 
 
@@ -151,6 +152,12 @@ def get_lib() -> ctypes.CDLL:
 
     lib.aethermc_volume_bbox.argtypes = [c_vp, c_i32, p_f64, p_f64]
     lib.aethermc_volume_bbox.restype = None
+
+    lib.aethermc_volume_is_watertight.argtypes = [c_vp, c_i32]
+    lib.aethermc_volume_is_watertight.restype = c_i32
+
+    lib.aethermc_is_watertight.argtypes = [c_vp]
+    lib.aethermc_is_watertight.restype = c_i32
 
     lib.aethermc_stats.argtypes = [c_vp]
     lib.aethermc_stats.restype = CStats
