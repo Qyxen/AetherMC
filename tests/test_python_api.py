@@ -256,6 +256,207 @@ class TestAetherMCCore(unittest.TestCase):
             faceted_v = 0.5 * n * (1.0 ** 2) * np.sin(2.0 * np.pi / n) * 10.0
             self.assertAlmostEqual(eng.measure_volume(0), faceted_v, places=8)
 
+    def test_asd_general_tilted_multiface_split_and_annular_tubes(self):
+        """ASD distills arbitrary-axis, off-axis, separate-face, split-seam, and hollow annular tubes."""
+        def basis_from_axis(u):
+            u = np.asarray(u, dtype=np.float64)
+            u /= np.linalg.norm(u)
+            ref = np.array([1.0, 0.0, 0.0]) if abs(u[0]) < 0.8 else np.array([0.0, 1.0, 0.0])
+            e1 = np.cross(u, ref)
+            e1 /= np.linalg.norm(e1)
+            e2 = np.cross(u, e1)
+            return u, e1, e2
+
+        def build_cyl_parts(p0, u, r, h, n_seg=48, split_halves=False):
+            u, e1, e2 = basis_from_axis(u)
+            p0 = np.asarray(p0, dtype=np.float64)
+            verts = [p0.copy(), p0 + h * u]
+            bot, top = [], []
+            for k in range(n_seg):
+                a = 2.0 * np.pi * k / n_seg
+                off = r * (np.cos(a) * e1 + np.sin(a) * e2)
+                bot.append(len(verts)); verts.append(p0 + off)
+                top.append(len(verts)); verts.append(p0 + h * u + off)
+            tris, sids = [], []
+            half = n_seg // 2
+            for k in range(n_seg):
+                kn = (k + 1) % n_seg
+                wall_sid = 0 if (not split_halves or k < half) else 1
+                cap_b_sid = 1 if not split_halves else 2
+                cap_t_sid = 2 if not split_halves else 3
+                tris.append([bot[k], bot[kn], top[kn]]); sids.append(wall_sid)
+                tris.append([bot[k], top[kn], top[k]]); sids.append(wall_sid)
+                tris.append([0, bot[kn], bot[k]]); sids.append(cap_b_sid)
+                tris.append([1, top[k], top[kn]]); sids.append(cap_t_sid)
+            return np.asarray(verts, dtype=np.float64), np.asarray(tris, dtype=np.int32), np.asarray(sids, dtype=np.int32)
+
+        def build_annular_tube(p0, u, r_in, r_out, h, n_seg=48):
+            u, e1, e2 = basis_from_axis(u)
+            p0 = np.asarray(p0, dtype=np.float64)
+            verts = []
+            ri_b, ri_t, ro_b, ro_t = [], [], [], []
+            for k in range(n_seg):
+                a = 2.0 * np.pi * k / n_seg
+                radial = np.cos(a) * e1 + np.sin(a) * e2
+                ri_b.append(len(verts)); verts.append(p0 + r_in * radial)
+                ri_t.append(len(verts)); verts.append(p0 + h * u + r_in * radial)
+                ro_b.append(len(verts)); verts.append(p0 + r_out * radial)
+                ro_t.append(len(verts)); verts.append(p0 + h * u + r_out * radial)
+            tris, sids = [], []
+            # surf 0: outer barrel (fwd=tube(1), bwd=outer(2))
+            # surf 1: inner barrel (fwd=tube(1), bwd=bore(0))
+            # surf 2: bottom annular cap (fwd=tube(1), bwd=outer(2))
+            # surf 3: top annular cap (fwd=tube(1), bwd=outer(2))
+            for k in range(n_seg):
+                kn = (k + 1) % n_seg
+                tris.extend([[ro_b[k], ro_b[kn], ro_t[kn]], [ro_b[k], ro_t[kn], ro_t[k]]]); sids.extend([0, 0])
+                tris.extend([[ri_b[k], ri_t[kn], ri_b[kn]], [ri_b[k], ri_t[k], ri_t[kn]]]); sids.extend([1, 1])
+                tris.extend([[ri_b[k], ro_b[kn], ro_b[k]], [ri_b[k], ri_b[kn], ro_b[kn]]]); sids.extend([2, 2])
+                tris.extend([[ri_t[k], ro_t[k], ro_t[kn]], [ri_t[k], ro_t[kn], ri_t[kn]]]); sids.extend([3, 3])
+            return np.asarray(verts, dtype=np.float64), np.asarray(tris, dtype=np.int32), np.asarray(sids, dtype=np.int32)
+
+        cfg = aethermc.Config(enable_analytic_surfaces=True, enable_csdf=True)
+        rng = np.random.default_rng(777)
+
+        # 1) Far off-axis tilted closed cylinder (single surface)
+        p0_1 = np.array([1200.0, -850.0, 400.0])
+        u_1 = np.array([1.0, 2.0, -2.0]) / 3.0
+        r_1, h_1 = 2.5, 30.0
+        v1, t1, _ = build_cyl_parts(p0_1, u_1, r_1, h_1, n_seg=48)
+        s1 = np.zeros(len(t1), dtype=np.int32)
+        vols1 = [aethermc.VolumeInfo(0, 1, "fuel"), aethermc.VolumeInfo(1, 2, "void", is_implicit_complement=True)]
+        surfs1 = [aethermc.SurfaceInfo(0, 1, 0, 1)]
+        with aethermc.Engine.from_arrays(v1, t1, s1, vols1, surfs1, config=cfg) as eng:
+            st = eng.stats()
+            self.assertEqual(st.num_bvh_volumes, 0)
+            self.assertAlmostEqual(eng.measure_volume(0) / (np.pi * r_1**2 * h_1), 1.0, places=9)
+            self.assertAlmostEqual(eng.measure_area(0) / (2.0 * np.pi * r_1 * (r_1 + h_1)), 1.0, places=9)
+            u_n, e1_n, e2_n = basis_from_axis(u_1)
+            pts = p0_1 + rng.uniform(0.05, h_1 - 0.05, (2000, 1)) * u_n
+            rad = rng.normal(size=(2000, 2))
+            rad /= np.linalg.norm(rad, axis=1, keepdims=True)
+            rad *= rng.uniform(0.0, r_1 * 0.99, (2000, 1))
+            pts = pts + rad[:, :1] * e1_n + rad[:, 1:] * e2_n
+            dirs = rng.normal(size=(2000, 3)); dirs /= np.linalg.norm(dirs, axis=1, keepdims=True)
+            d, hs, _, _ = eng.ray_fire_batch(np.zeros(2000, dtype=np.int32), pts, dirs)
+            self.assertEqual(int(np.sum(hs < 0)), 0)
+            self.assertTrue(np.all(np.isfinite(d)))
+
+        # 1b) Slender high-aspect-ratio (H/R = 400) tilted closed fuel-pin cylinder
+        r_pin, h_pin = 0.5, 200.0
+        v_pin, t_pin, _ = build_cyl_parts([40.0, -30.0, 10.0], [1.0, -1.0, 2.0], r_pin, h_pin, n_seg=48)
+        s_pin = np.zeros(len(t_pin), dtype=np.int32)
+        with aethermc.Engine.from_arrays(v_pin, t_pin, s_pin, vols1, surfs1, config=cfg) as eng:
+            self.assertEqual(eng.stats().num_bvh_volumes, 0)
+            self.assertAlmostEqual(eng.measure_volume(0) / (np.pi * r_pin**2 * h_pin), 1.0, places=9)
+
+        # 2) Separate 3-face tilted cylinder (wall + 2 disks) & 4-face split half-cylinder
+        for split in (False, True):
+            p0_2 = np.array([15.0, -22.0, 9.0])
+            u_2 = np.array([-2.0, 1.0, 3.0]) / np.sqrt(14.0)
+            r_2, h_2 = 2.0, 18.0
+            v2, t2, s2 = build_cyl_parts(p0_2, u_2, r_2, h_2, n_seg=48, split_halves=split)
+            n_surf = 4 if split else 3
+            vols2 = [aethermc.VolumeInfo(0, 1, "fuel"), aethermc.VolumeInfo(1, 2, "void", is_implicit_complement=True)]
+            surfs2 = [aethermc.SurfaceInfo(i, i + 1, 0, 1) for i in range(n_surf)]
+            with aethermc.Engine.from_arrays(v2, t2, s2, vols2, surfs2, config=cfg) as eng:
+                self.assertEqual(eng.stats().num_bvh_volumes, 0, f"Expected full distillation (split={split})")
+                self.assertAlmostEqual(eng.measure_volume(0) / (np.pi * r_2**2 * h_2), 1.0, places=9)
+                area_sum = sum(eng.measure_area(i) for i in range(n_surf))
+                self.assertAlmostEqual(area_sum / (2.0 * np.pi * r_2 * (r_2 + h_2)), 1.0, places=9)
+
+                u_n, e1_n, e2_n = basis_from_axis(u_2)
+                # Stress seam corners (z=0/h, split axial seams phi=0/pi, and interior random rays)
+                pts = p0_2 + rng.uniform(0.01, h_2 - 0.01, (3000, 1)) * u_n
+                rad = rng.normal(size=(3000, 2))
+                rad /= np.linalg.norm(rad, axis=1, keepdims=True)
+                rad *= rng.uniform(0.0, r_2 * 0.999, (3000, 1))
+                pts = pts + rad[:, :1] * e1_n + rad[:, 1:] * e2_n
+                dirs = rng.normal(size=(3000, 3)); dirs /= np.linalg.norm(dirs, axis=1, keepdims=True)
+                d, hs, _, _ = eng.ray_fire_batch(np.zeros(3000, dtype=np.int32), pts, dirs)
+                self.assertEqual(int(np.sum(hs < 0)), 0)
+                self.assertTrue(np.all(np.isfinite(d)))
+                # Explicitly shoot rays straight through split seams phi=0 and phi=pi at multiple z
+                for zt in (0.5, 9.0, 17.5):
+                    for ph in (0.0, np.pi):
+                        dir_s = np.cos(ph) * e1_n + np.sin(ph) * e2_n
+                        hit = eng.ray_fire(0, p0_2 + zt * u_n, dir_s)
+                        self.assertAlmostEqual(hit.dist, r_2, places=9)
+                        nrm = eng.get_normal(hit.surf_idx, p0_2 + zt * u_n + hit.dist * dir_s)
+                        self.assertAlmostEqual(float(np.dot(nrm, dir_s)), 1.0, places=9)
+
+        # 3) Off-axis tilted hollow annular tube (separate outer wall + inner wall + 2 annular caps)
+        p0_3 = np.array([35.0, -40.0, 12.0])
+        u_3 = np.array([2.0, -1.0, 2.0]) / 3.0
+        rin_3, rout_3, h_3 = 1.5, 3.0, 25.0
+        va, ta, sa = build_annular_tube(p0_3, u_3, rin_3, rout_3, h_3, n_seg=48)
+        vols3 = [
+            aethermc.VolumeInfo(0, 1, "void"),
+            aethermc.VolumeInfo(1, 2, "steel"),
+            aethermc.VolumeInfo(2, 3, "void", is_implicit_complement=True),
+        ]
+        # Make an explicit closed inner bore cylinder caps for bore volume? Notice ri_b/ri_t need inner bore end caps
+        # so bore(0) is closed! Add bore bottom/top cap disks as surf 4, 5 between bore(0) and outer(2):
+        u_n, e1_n, e2_n = basis_from_axis(u_3)
+        n_v_base = len(va)
+        c_verts = [p0_3.copy(), p0_3 + h_3 * u_n]
+        c_tris, c_sids = [], []
+        for k in range(48):
+            kn = (k + 1) % 48
+            c_tris.append([n_v_base, 4 * kn, 4 * k]); c_sids.append(4)
+            c_tris.append([n_v_base + 1, 4 * k + 1, 4 * kn + 1]); c_sids.append(5)
+        va_all = np.vstack([va, np.asarray(c_verts, dtype=np.float64)])
+        ta_all = np.vstack([ta, np.asarray(c_tris, dtype=np.int32)])
+        sa_all = np.concatenate([sa, np.asarray(c_sids, dtype=np.int32)])
+        surfs3 = [
+            aethermc.SurfaceInfo(0, 1, 1, 2),  # outer barrel: tube <-> outer
+            aethermc.SurfaceInfo(1, 2, 1, 0),  # inner barrel: tube <-> bore
+            aethermc.SurfaceInfo(2, 3, 1, 2),  # bottom annulus: tube <-> outer
+            aethermc.SurfaceInfo(3, 4, 1, 2),  # top annulus: tube <-> outer
+            aethermc.SurfaceInfo(4, 5, 0, 2),  # bottom bore cap: bore <-> outer
+            aethermc.SurfaceInfo(5, 6, 0, 2),  # top bore cap: bore <-> outer
+        ]
+        with aethermc.Engine.from_arrays(va_all, ta_all, sa_all, vols3, surfs3, config=cfg) as eng:
+            self.assertEqual(eng.stats().num_bvh_volumes, 0)
+            vol_ann_exact = np.pi * (rout_3**2 - rin_3**2) * h_3
+            self.assertAlmostEqual(eng.measure_volume(1) / vol_ann_exact, 1.0, places=9)
+            self.assertAlmostEqual(eng.measure_volume(0) / (np.pi * rin_3**2 * h_3), 1.0, places=9)
+            # Fire rays through annular tube from inside annulus & from bore across wall
+            r_mid = 0.5 * (rin_3 + rout_3)
+            angs = rng.uniform(0.0, 2.0 * np.pi, 2000)
+            zt = rng.uniform(0.05, h_3 - 0.05, 2000)
+            pts_ann = p0_3 + zt[:, None] * u_n + r_mid * (np.cos(angs)[:, None] * e1_n + np.sin(angs)[:, None] * e2_n)
+            dirs_ann = rng.normal(size=(2000, 3)); dirs_ann /= np.linalg.norm(dirs_ann, axis=1, keepdims=True)
+            d, hs, _, _ = eng.ray_fire_batch(np.ones(2000, dtype=np.int32), pts_ann, dirs_ann)
+            self.assertEqual(int(np.sum(hs < 0)), 0)
+            self.assertTrue(np.all(np.isfinite(d)))
+            # Traverse bore -> inner barrel -> tube wall -> outer barrel
+            rad_dir = e1_n
+            pt_bore = p0_3 + 0.5 * h_3 * u_n
+            h1 = eng.ray_fire(0, pt_bore, rad_dir)
+            self.assertAlmostEqual(h1.dist, rin_3, places=9)
+            self.assertEqual(h1.next_vol_idx, 1)
+            h2 = eng.ray_fire(1, pt_bore + h1.dist * rad_dir, rad_dir)
+            self.assertAlmostEqual(h2.dist, rout_3 - rin_3, places=9)
+            self.assertEqual(h2.next_vol_idx, 2)
+
+        # 4) Negative safety: multi-face hex pipe & broken cap-mated barrel must stay faceted
+        v_hex, t_hex, s_hex = build_cyl_parts([5.0, 6.0, 7.0], [1.0, 1.0, 1.0], 2.0, 20.0, n_seg=6)
+        vols_h = [aethermc.VolumeInfo(0, 1, "fuel"), aethermc.VolumeInfo(1, 2, "void", is_implicit_complement=True)]
+        surfs_h = [aethermc.SurfaceInfo(i, i + 1, 0, 1) for i in range(3)]
+        with aethermc.Engine.from_arrays(v_hex, t_hex, s_hex, vols_h, surfs_h, config=cfg) as eng:
+            self.assertGreater(eng.stats().num_bvh_volumes + eng.stats().num_convex_volumes, 0)
+            hex_v = 0.5 * 6 * (2.0**2) * np.sin(2.0 * np.pi / 6) * 20.0
+            self.assertAlmostEqual(eng.measure_volume(0) / hex_v, 1.0, places=9)
+
+        # Skewed cap forces cap to stay FREEFORM -> seam closure must reject the barrel too!
+        v_bad, t_bad, s_bad = build_cyl_parts([0.0, 0.0, 0.0], [0.0, 0.0, 1.0], 2.0, 10.0, n_seg=48)
+        v_bad[0, 2] -= 1.0  # cone-shaped cap (non-planar -> fails DISK -> barrel must fall back!)
+        with aethermc.Engine.from_arrays(v_bad, t_bad, s_bad, vols_h, surfs_h, config=cfg) as eng:
+            self.assertEqual(eng.stats().num_bvh_volumes, 2)
+            poly_a = 0.5 * 48 * (2.0**2) * np.sin(2.0 * np.pi / 48)
+            self.assertAlmostEqual(eng.measure_volume(0) / (poly_a * (10.0 + 1.0 / 3.0)), 1.0, places=9)
+
     def test_quadpack8_ncbvh8_bitexact_faceted_parity(self):
         """QuadPack8 + NC-BVH8 matches brute-force faceted traversal to 0 mismatches."""
         v, t = _make_uv_sphere(0.0, 0.0, 0.0, 5.0, n_lat=18, n_lon=28)
