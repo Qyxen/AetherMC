@@ -53,6 +53,8 @@ Drop-in CAD geometry universe for OpenMC mirroring `openmc.DAGMCUniverse`, accep
   Wraps this `AetherMCUniverse` inside a single CSG bounding cell (`openmc.Cell(fill=self, region=self.bounding_region(**kwargs))`) and returns the enclosing `openmc.Universe`. Useful for CAD models without a graveyard volume or hybrid CSG + CAD models.
 - **`add_cell(cell: openmc.Cell) -> None`** / **`remove_cell(cell: openmc.Cell | int) -> None`**
   Adds or removes per-cell material, temperature, or density overrides (exported as nested `<cell>` tags inside `<aether_universe>`).
+- **`AetherMCUniverse.from_csg(geometry_or_universe, filename=None, *, universe_id=None, name='', auto_geom_ids=True, length_multiplier=1.0, bounds=None, merge_lattice_cells=True) -> AetherMCUniverse`** *(classmethod)*
+  Compiles an `openmc.Geometry` or `openmc.UniverseBase` (planes, boxes, hex prisms, cylinders, spheres, centered Z-cones, nested transformed universes, and `RectLattice` / `HexLattice` grids) directly into `.amc` v2 and returns a ready-to-embed `AetherMCUniverse` preserving per-cell material, temperature, and density metadata. Unsupported exotic surfaces (e.g., `ZTorus`, general `Quadric`, truncated spheres) raise `ValueError` cleanly so those cells stay in native OpenMC CSG around the compiled `AetherMCUniverse`.
 - **`AetherMCUniverse.from_xml_element(elem, mats=None) -> AetherMCUniverse`** *(classmethod)*
   Deserializes an `<aether_universe>` element from `geometry.xml`.
 - **`AetherMCUniverse.from_hdf5(group) -> AetherMCUniverse`** *(classmethod)*

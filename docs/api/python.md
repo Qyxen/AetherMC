@@ -139,6 +139,8 @@ aethermc.save_amc(
     tri_surf_idx: np.ndarray,
     volumes: Sequence[VolumeInfo],
     surfaces: Sequence[SurfaceInfo],
+    *,
+    analytic_patches: Sequence[AnalyticPatch] | None = None,
 ) -> Path
 
 aethermc.load_amc_arrays(
@@ -147,7 +149,38 @@ aethermc.load_amc_arrays(
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, list[VolumeInfo], list[SurfaceInfo]]
 ```
 
-Reads and writes AetherMC's compact, zero-dependency `.amc` binary geometry container.
+Reads and writes AetherMC's compact, zero-dependency `.amc` v1/v2 binary geometry container (`save_amc` automatically writes `.amc` v2 when `analytic_patches` is non-empty).
+
+---
+
+### `aethermc.from_csg` & `aethermc.compile_csg_to_mesh_input`
+
+```python
+aethermc.from_csg(
+    geometry_or_universe,
+    *,
+    output: str | Path | None = None,
+    config: Config | None = None,
+    bounds: tuple[Sequence[float], Sequence[float]] | None = None,
+    merge_lattice_cells: bool = True,
+) -> Engine
+
+aethermc.compile_csg_to_mesh_input(
+    geometry_or_universe,
+    *,
+    bounds: tuple[Sequence[float], Sequence[float]] | None = None,
+    merge_lattice_cells: bool = True,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, list[VolumeInfo], list[SurfaceInfo], list[AnalyticPatch], list]
+```
+
+Compiles an `openmc.Geometry` or `openmc.UniverseBase` directly into AetherMC planar facets and exact `AnalyticPatch` primitives (`.amc` v2) without STL tessellation or MOAB.
+
+- **Supported CSG constructs:** planes (`XPlane`, `YPlane`, `ZPlane`, `Plane`, `RectangularParallelepiped`, `HexagonalPrism`), spheres (`Sphere`), cylinders (`XCylinder`, `YCylinder`, `ZCylinder`, `Cylinder`, including angular sectors), Z-axisymmetric cones (`ZCone`), boolean region combinations (`&`, `|`, `~`), nested translated/rotated universes, and `RectLattice` / `HexLattice` grids (with identical outer tile moderator merging when `merge_lattice_cells=True`).
+- **Unsupported shapes:** `Torus`, general `Quadric`, off-axis/rotated `ZCone`, and plane-sliced `Sphere` raise `ValueError` so those cells can remain in native OpenMC CSG via hybrid nesting (`openmc.AetherMCUniverse`).
+
+#### Direct Analytic Primitives (`AnalyticKind` & `AnalyticPatch`)
+
+`AnalyticKind` (`FREEFORM=0`, `SPHERE=1`, `GCYL=2`, `REVOLUTION_Z=3`, `DISK=4`) and `@dataclass class AnalyticPatch` describe exact quadric surfaces passed to `Engine.from_arrays(..., analytic_patches=...)` or serialized in `.amc` v2.
 
 ---
 

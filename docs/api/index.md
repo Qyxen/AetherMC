@@ -66,16 +66,19 @@ AetherMC exposes three clean, zero-MOAB interfaces backed by the same C++17 / Op
 
 Both `.amc` and `.amsh` use **explicit little-endian** binary encoding (`<` in Python `struct`, portable byte-swapping in C++) with strict header/file-size bounds validation before allocation.
 
-### `.amc` (AetherMC Surface Geometry Container, v1)
+### `.amc` (AetherMC Surface Geometry Container, v1 / v2)
+
+`.amc` v1 stores pure triangulated CAD assemblies (`version = 1`), while `.amc` v2 (`version = 2`) adds optional exact `AnalyticPatch` primitives (spheres, arbitrary-axis/sector cylinders `GCYL`, `DISK` end-caps, and `REVOLUTION_Z` Z-cones) used by direct CSG-to-AetherMC compilation (`n_tris` may be `0` when all boundaries are analytic).
 
 | Section | Layout / Fields (Little-Endian) | Size |
 | --- | --- | --- |
-| **Header** | `magic[8]` = `"AETHERMC"`, `uint32 version` (`1`), `int32 n_verts`, `int32 n_tris`, `int32 n_vols`, `int32 n_surfs` | 28 bytes |
+| **Header** | `magic[8]` = `"AETHERMC"`, `uint32 version` (`1` or `2`), `int32 n_verts`, `int32 n_tris`, `int32 n_vols`, `int32 n_surfs` | 28 bytes |
 | **Vertices** | `float64[n_verts * 3]` (`x, y, z`) | `24 * n_verts` bytes |
 | **Triangles** | `int32[n_tris * 3]` (0-based vertex indices in `[0, n_verts)`) | `12 * n_tris` bytes |
 | **Surface Map** | `int32[n_tris]` (`tri_surf_idx` in `[0, n_surfs)`) | `4 * n_tris` bytes |
 | **Volumes** (`n_vols` records) | `int32 global_id`, `uint8 is_implicit_complement`, `uint8 is_graveyard`, `uint32 mat_len`, `utf8[mat_len]` | `10 + mat_len` bytes each |
 | **Surfaces** (`n_surfs` records) | `int32 global_id`, `int32 fwd_vol_idx`, `int32 bwd_vol_idx` (`-1` or `[0, n_vols)`), `uint8 bc` (`0`=trans, `1`=vac, `2`=refl) | 13 bytes each |
+| **Analytic Section** (`v2` only) | `int32 n_patches`, followed by `n_patches` records: `int32 surf_idx`, `uint8 kind`, `uint8 has_caps`, `uint8 has_sector`, `uint8 reserved`, `float64` params (`sign_fwd`, `p0[3]`, `ax[3]`, `r`, `r_in`, `len`, `sec_n0[3]`, `sec_n1[3]`) | `4 + 136 * n_patches` bytes |
 
 ### `.amsh` (AetherMesh Tet4 Container, v1)
 
