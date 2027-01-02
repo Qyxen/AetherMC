@@ -1,11 +1,23 @@
 // Standalone zero-dependency C++ unit test for AetherMC core engine
 #include "aethermc/aethermc.hpp"
+#include "aethermc/aethermc_c.h"
 
 #include <cassert>
 #include <cmath>
+#include <cstdio>
+#include <cstring>
+#include <fstream>
 #include <iostream>
 #include <random>
 #include <vector>
+
+#define CORE_CHECK(cond, msg)                                                   \
+  do {                                                                          \
+    if (!(cond)) {                                                              \
+      std::cerr << "FAIL (" << __LINE__ << "): " << (msg) << "\n";              \
+      return 1;                                                                 \
+    }                                                                           \
+  } while (0)
 
 static aethermc::MeshInput make_nested_box_mesh() {
   // Inner cube [-1, 1]^3 (vol 0, "fuel") inside outer cube [-5, 5]^3 (vol 1, "moderator")
@@ -106,6 +118,50 @@ int main() {
   for (int i = 0; i < N; ++i) {
     assert(surfs[i] >= 0 && std::isfinite(dists[i]) && dists[i] >= 0.0);
   }
+
+  // .amc roundtrip + corruption/overflow validation + C ABI validation
+  const std::string amc_path = "/tmp/test_core_valid.amc";
+  CORE_CHECK(aethermc::save_amc(amc_path, mesh), "save_amc failed");
+  aethermc::MeshInput loaded;
+  CORE_CHECK(aethermc::load_amc(amc_path, loaded, 1.0), "load_amc failed");
+  CORE_CHECK(loaded.volumes.size() == 3 && loaded.surfaces.size() == 2, ".amc roundtrip count mismatch");
+
+  // Inflated n_verts in small .amc must be rejected cleanly before allocation
+  {
+    std::string bad_hdr = "/tmp/test_core_bad_hdr.amc";
+    std::ofstream out(bad_hdr, std::ios::binary);
+    out.write("AETHERMC", 8);
+    uint32_t hdr[5] = {1u, 100000000u, 12u, 2u, 1u};
+    out.write(reinterpret_cast<const char*>(hdr), sizeof(hdr));
+    out.close();
+    aethermc::MeshInput bad_in;
+    CORE_CHECK(!aethermc::load_amc(bad_hdr, bad_in, 1.0), "Inflated .amc header should fail");
+    std::remove(bad_hdr.c_str());
+  }
+
+  // Negative counts and out-of-range indices on C ABI must fail safely
+  {
+    AetherMCEngine* ceng = aethermc_create(nullptr);
+    CORE_CHECK(ceng != nullptr, "aethermc_create failed");
+    CORE_CHECK(aethermc_build(ceng, -5, mesh.vertices.data(), 12, mesh.triangles.data(),
+                              mesh.tri_surf_idx.data(), 3, nullptr, nullptr, nullptr,
+                              2, nullptr, nullptr, nullptr, nullptr) == 0,
+               "Negative n_verts must fail safely");
+    int32_t fwd[2] = {0, 1}, bwd[2] = {1, 2};
+    CORE_CHECK(aethermc_build(ceng, 16, mesh.vertices.data(), -1, mesh.triangles.data(),
+                              mesh.tri_surf_idx.data(), 3, nullptr, nullptr, nullptr,
+                              2, nullptr, fwd, bwd, nullptr) == 0,
+               "Negative n_tris must fail safely");
+    CORE_CHECK(aethermc_load_file(ceng, amc_path.c_str(), 1.0) == 1, "C API load_file failed");
+    CORE_CHECK(aethermc_volume_global_id(ceng, -1) == -1, "Negative vol_idx must return -1");
+    CORE_CHECK(aethermc_volume_global_id(ceng, 999) == -1, "Out-of-range vol_idx must return -1");
+    CORE_CHECK(std::strcmp(aethermc_volume_material(ceng, 999), "") == 0, "Out-of-range material must return empty");
+    CORE_CHECK(aethermc_surface_global_id(ceng, -1) == -1, "Negative surf_idx must return -1");
+    CORE_CHECK(aethermc_measure_volume(ceng, 999) == 0.0, "Out-of-range measure_volume must return 0");
+    CORE_CHECK(aethermc_measure_area(ceng, 999) == 0.0, "Out-of-range measure_area must return 0");
+    aethermc_destroy(ceng);
+  }
+  std::remove(amc_path.c_str());
 
   std::cout << "test_core PASSED (zero MOAB/DAGMC dependencies, 10000/10000 batch rays valid)\n";
   return 0;

@@ -2,6 +2,8 @@
 #include "aethermc/tetmesh.hpp"
 
 #include <algorithm>
+#include <cmath>
+#include <limits>
 #include <string>
 #include <utility>
 #include <vector>
@@ -10,10 +12,26 @@ struct AetherMCTetMesh {
   aethermc::TetMesh impl;
 };
 
+namespace {
+
+inline bool valid_tet(const AetherMCTetMesh* mesh, int32_t tet_idx) {
+  return mesh != nullptr && tet_idx >= 0 && tet_idx < mesh->impl.num_tets();
+}
+
+inline bool valid_vert(const AetherMCTetMesh* mesh, int32_t vert_idx) {
+  return mesh != nullptr && vert_idx >= 0 && vert_idx < mesh->impl.num_vertices();
+}
+
+} // namespace
+
 extern "C" {
 
 AetherMCTetMesh* aethermc_tetmesh_create(void) {
-  return new AetherMCTetMesh();
+  try {
+    return new AetherMCTetMesh();
+  } catch (...) {
+    return nullptr;
+  }
 }
 
 void aethermc_tetmesh_destroy(AetherMCTetMesh* mesh) {
@@ -27,16 +45,32 @@ int32_t aethermc_tetmesh_build(
     int32_t n_tets,
     const int32_t* tets,
     double length_multiplier) {
-  if (!mesh) return 0;
-  return mesh->impl.build(n_verts, vertices, n_tets, tets, length_multiplier) ? 1 : 0;
+  constexpr int32_t MAX_VERTS = (std::numeric_limits<int32_t>::max)() / 3;
+  constexpr int32_t MAX_TETS = (std::numeric_limits<int32_t>::max)() / 4;
+  if (!mesh || !vertices || !tets || n_verts < 4 || n_tets < 1 ||
+      n_verts > MAX_VERTS || n_tets > MAX_TETS ||
+      !std::isfinite(length_multiplier) || length_multiplier <= 0.0) {
+    return 0;
+  }
+  try {
+    return mesh->impl.build(n_verts, vertices, n_tets, tets, length_multiplier) ? 1 : 0;
+  } catch (...) {
+    return 0;
+  }
 }
 
 int32_t aethermc_tetmesh_load_file(
     AetherMCTetMesh* mesh,
     const char* filename,
     double length_multiplier) {
-  if (!mesh || !filename) return 0;
-  return mesh->impl.load_file(filename, length_multiplier) ? 1 : 0;
+  if (!mesh || !filename || !std::isfinite(length_multiplier) || length_multiplier <= 0.0) {
+    return 0;
+  }
+  try {
+    return mesh->impl.load_file(filename, length_multiplier) ? 1 : 0;
+  } catch (...) {
+    return 0;
+  }
 }
 
 int32_t aethermc_tetmesh_save_amsh(
@@ -117,23 +151,43 @@ int32_t aethermc_tetmesh_num_boundary_faces(const AetherMCTetMesh* mesh) {
 }
 
 double aethermc_tetmesh_volume(const AetherMCTetMesh* mesh, int32_t tet_idx) {
-  return mesh ? mesh->impl.volume(tet_idx) : 0.0;
+  return valid_tet(mesh, tet_idx) ? mesh->impl.volume(tet_idx) : 0.0;
 }
 
 void aethermc_tetmesh_centroid(const AetherMCTetMesh* mesh, int32_t tet_idx, double out[3]) {
-  if (mesh && out) mesh->impl.centroid(tet_idx, out);
+  if (!out) return;
+  if (!valid_tet(mesh, tet_idx)) {
+    out[0] = out[1] = out[2] = 0.0;
+    return;
+  }
+  mesh->impl.centroid(tet_idx, out);
 }
 
 void aethermc_tetmesh_vertex(const AetherMCTetMesh* mesh, int32_t vert_idx, double out[3]) {
-  if (mesh && out) mesh->impl.vertex(vert_idx, out);
+  if (!out) return;
+  if (!valid_vert(mesh, vert_idx)) {
+    out[0] = out[1] = out[2] = 0.0;
+    return;
+  }
+  mesh->impl.vertex(vert_idx, out);
 }
 
 void aethermc_tetmesh_connectivity(const AetherMCTetMesh* mesh, int32_t tet_idx, int32_t out[4]) {
-  if (mesh && out) mesh->impl.connectivity(tet_idx, out);
+  if (!out) return;
+  if (!valid_tet(mesh, tet_idx)) {
+    out[0] = out[1] = out[2] = out[3] = -1;
+    return;
+  }
+  mesh->impl.connectivity(tet_idx, out);
 }
 
 void aethermc_tetmesh_bbox(const AetherMCTetMesh* mesh, double min_out[3], double max_out[3]) {
-  if (mesh && min_out && max_out) mesh->impl.bbox(min_out, max_out);
+  if (!min_out || !max_out) return;
+  if (!mesh) {
+    for (int i = 0; i < 3; ++i) { min_out[i] = 0.0; max_out[i] = 0.0; }
+    return;
+  }
+  mesh->impl.bbox(min_out, max_out);
 }
 
 AetherMCTetMeshStats aethermc_tetmesh_stats(const AetherMCTetMesh* mesh) {

@@ -1,12 +1,37 @@
 #include "aethermc/aethermc_c.h"
 #include "aethermc/aethermc.hpp"
 
+#include <cmath>
 #include <cstring>
+#include <exception>
+#include <limits>
 
 struct AetherMCEngine {
   aethermc::Engine impl;
   explicit AetherMCEngine(const aethermc::Config& cfg) : impl(cfg) {}
 };
+
+namespace {
+
+inline bool valid_vol(const AetherMCEngine* eng, int32_t vol_idx) {
+  return eng != nullptr && vol_idx >= 0 && vol_idx < eng->impl.num_volumes();
+}
+
+inline bool valid_surf(const AetherMCEngine* eng, int32_t surf_idx) {
+  return eng != nullptr && surf_idx >= 0 && surf_idx < eng->impl.num_surfaces();
+}
+
+inline AetherMCRayHit empty_hit() {
+  AetherMCRayHit out{};
+  out.dist = std::numeric_limits<double>::infinity();
+  out.surf_idx = -1;
+  out.next_vol_idx = -1;
+  out.tri_id = -1;
+  out.short_circuited = 0;
+  return out;
+}
+
+} // namespace
 
 extern "C" {
 
@@ -25,18 +50,22 @@ AetherMCConfig aethermc_default_config(void) {
 }
 
 AetherMCEngine* aethermc_create(const AetherMCConfig* cfg) {
-  aethermc::Config c;
-  if (cfg) {
-    c.enable_csdf = cfg->enable_csdf != 0;
-    c.enable_convex_fastpath = cfg->enable_convex_fastpath != 0;
-    c.enable_bvh8 = cfg->enable_bvh8 != 0;
-    c.csdf_target_res = cfg->csdf_target_res;
-    c.max_convex_planes = cfg->max_convex_planes;
-    c.small_vol_tri_threshold = cfg->small_vol_tri_threshold;
-    c.neg_hit_tol = cfg->neg_hit_tol;
-    c.enable_analytic_surfaces = cfg->enable_analytic_surfaces != 0;
+  try {
+    aethermc::Config c;
+    if (cfg) {
+      c.enable_csdf = cfg->enable_csdf != 0;
+      c.enable_convex_fastpath = cfg->enable_convex_fastpath != 0;
+      c.enable_bvh8 = cfg->enable_bvh8 != 0;
+      if (cfg->csdf_target_res > 0) c.csdf_target_res = cfg->csdf_target_res;
+      if (cfg->max_convex_planes > 0) c.max_convex_planes = cfg->max_convex_planes;
+      if (cfg->small_vol_tri_threshold >= 0) c.small_vol_tri_threshold = cfg->small_vol_tri_threshold;
+      if (std::isfinite(cfg->neg_hit_tol) && cfg->neg_hit_tol >= 0.0) c.neg_hit_tol = cfg->neg_hit_tol;
+      c.enable_analytic_surfaces = cfg->enable_analytic_surfaces != 0;
+    }
+    return new AetherMCEngine(c);
+  } catch (...) {
+    return nullptr;
   }
-  return new AetherMCEngine(c);
 }
 
 void aethermc_destroy(AetherMCEngine* eng) {
@@ -59,31 +88,40 @@ int32_t aethermc_build(
     const int32_t* surf_fwd_vols,
     const int32_t* surf_bwd_vols,
     const uint8_t* surf_bcs) {
-  if (!eng || !vertices || !triangles || !tri_surf_idx || !surf_fwd_vols || !surf_bwd_vols) {
+  constexpr int32_t MAX_IDX_3 = (std::numeric_limits<int32_t>::max)() / 3;
+  if (!eng || !vertices || !triangles || !tri_surf_idx || !surf_fwd_vols || !surf_bwd_vols ||
+      n_verts <= 0 || n_tris <= 0 || n_vols <= 0 || n_surfs <= 0 ||
+      n_verts > MAX_IDX_3 || n_tris > MAX_IDX_3) {
     return 0;
   }
-  aethermc::MeshInput in;
-  in.vertices.assign(vertices, vertices + static_cast<size_t>(n_verts) * 3);
-  in.triangles.assign(triangles, triangles + static_cast<size_t>(n_tris) * 3);
-  in.tri_surf_idx.assign(tri_surf_idx, tri_surf_idx + static_cast<size_t>(n_tris));
+  try {
+    aethermc::MeshInput in;
+    in.vertices.assign(vertices, vertices + static_cast<size_t>(n_verts) * 3);
+    in.triangles.assign(triangles, triangles + static_cast<size_t>(n_tris) * 3);
+    in.tri_surf_idx.assign(tri_surf_idx, tri_surf_idx + static_cast<size_t>(n_tris));
 
-  in.volumes.resize(n_vols);
-  for (int32_t i = 0; i < n_vols; ++i) {
-    in.volumes[i].global_id = vol_global_ids ? vol_global_ids[i] : (i + 1);
-    in.volumes[i].is_implicit_complement = vol_is_ic ? (vol_is_ic[i] != 0) : false;
-    in.volumes[i].is_graveyard = vol_is_graveyard ? (vol_is_graveyard[i] != 0) : false;
-  }
+    in.volumes.resize(static_cast<size_t>(n_vols));
+    for (int32_t i = 0; i < n_vols; ++i) {
+      in.volumes[i].global_id = vol_global_ids ? vol_global_ids[i] : (i + 1);
+      in.volumes[i].is_implicit_complement = vol_is_ic ? (vol_is_ic[i] != 0) : false;
+      in.volumes[i].is_graveyard = vol_is_graveyard ? (vol_is_graveyard[i] != 0) : false;
+    }
 
-  in.surfaces.resize(n_surfs);
-  for (int32_t i = 0; i < n_surfs; ++i) {
-    in.surfaces[i].global_id = surf_global_ids ? surf_global_ids[i] : (i + 1);
-    in.surfaces[i].fwd_vol_idx = surf_fwd_vols[i];
-    in.surfaces[i].bwd_vol_idx = surf_bwd_vols[i];
-    in.surfaces[i].bc = surf_bcs
-        ? static_cast<aethermc::BoundaryCondition>(surf_bcs[i])
-        : aethermc::BoundaryCondition::TRANSMISSION;
+    in.surfaces.resize(static_cast<size_t>(n_surfs));
+    for (int32_t i = 0; i < n_surfs; ++i) {
+      uint8_t bc_raw = surf_bcs ? surf_bcs[i] : 0;
+      if (bc_raw > static_cast<uint8_t>(aethermc::BoundaryCondition::REFLECTIVE)) {
+        return 0;
+      }
+      in.surfaces[i].global_id = surf_global_ids ? surf_global_ids[i] : (i + 1);
+      in.surfaces[i].fwd_vol_idx = surf_fwd_vols[i];
+      in.surfaces[i].bwd_vol_idx = surf_bwd_vols[i];
+      in.surfaces[i].bc = static_cast<aethermc::BoundaryCondition>(bc_raw);
+    }
+    return eng->impl.build(in) ? 1 : 0;
+  } catch (...) {
+    return 0;
   }
-  return eng->impl.build(in) ? 1 : 0;
 }
 
 AetherMCRayHit aethermc_ray_fire(
@@ -94,6 +132,7 @@ AetherMCRayHit aethermc_ray_fire(
     double max_dist,
     int32_t exclude_tri_id,
     int32_t ray_orientation) {
+  if (!valid_vol(eng, vol_idx) || !org || !dir) return empty_hit();
   auto h = eng->impl.ray_fire(vol_idx, org, dir, max_dist, exclude_tri_id, ray_orientation);
   AetherMCRayHit out{};
   out.dist = h.dist;
@@ -115,6 +154,10 @@ void aethermc_ray_fire_batch(
     int32_t* out_surfs,
     int32_t* out_next_vols,
     int32_t* out_tri_ids) {
+  if (!eng || n_rays <= 0 || !vol_indices || !origins || !directions ||
+      !out_dists || !out_surfs || !out_next_vols) {
+    return;
+  }
   eng->impl.ray_fire_batch(
       n_rays, vol_indices, origins, directions, max_dists,
       out_dists, out_surfs, out_next_vols, out_tri_ids);
@@ -125,6 +168,7 @@ int32_t aethermc_point_in_volume(
     int32_t vol_idx,
     const double xyz[3],
     const double* uvw) {
+  if (!valid_vol(eng, vol_idx) || !xyz) return 0;
   return eng->impl.point_in_volume(vol_idx, xyz, uvw);
 }
 
@@ -132,6 +176,7 @@ int32_t aethermc_find_volume(
     const AetherMCEngine* eng,
     const double xyz[3],
     const double* uvw) {
+  if (!eng || !xyz) return -1;
   return eng->impl.find_volume(xyz, uvw);
 }
 
@@ -141,6 +186,7 @@ void aethermc_find_volume_batch(
     const double* points,
     const double* dirs,
     int32_t* out_vols) {
+  if (!eng || n_pts <= 0 || !points || !out_vols) return;
   eng->impl.find_volume_batch(n_pts, points, dirs, out_vols);
 }
 
@@ -150,6 +196,12 @@ void aethermc_get_normal(
     const double xyz[3],
     double normal_out[3],
     int32_t last_tri_id) {
+  if (!normal_out) return;
+  if (!valid_surf(eng, surf_idx) || !xyz) {
+    normal_out[0] = normal_out[1] = 0.0;
+    normal_out[2] = 1.0;
+    return;
+  }
   eng->impl.get_normal(surf_idx, xyz, normal_out, last_tri_id);
 }
 
@@ -157,6 +209,7 @@ int32_t aethermc_next_volume(
     const AetherMCEngine* eng,
     int32_t surf_idx,
     int32_t curr_vol_idx) {
+  if (!valid_surf(eng, surf_idx) || !valid_vol(eng, curr_vol_idx)) return -1;
   return eng->impl.next_volume(surf_idx, curr_vol_idx);
 }
 
@@ -166,15 +219,16 @@ int32_t aethermc_resolve_next_volume(
     int32_t curr_vol_idx,
     const double hit_pt[3],
     const double dir[3]) {
+  if (!valid_surf(eng, surf_idx) || !valid_vol(eng, curr_vol_idx) || !hit_pt || !dir) return -1;
   return eng->impl.resolve_next_volume(surf_idx, curr_vol_idx, hit_pt, dir);
 }
 
 double aethermc_measure_volume(const AetherMCEngine* eng, int32_t vol_idx) {
-  return eng->impl.measure_volume(vol_idx);
+  return valid_vol(eng, vol_idx) ? eng->impl.measure_volume(vol_idx) : 0.0;
 }
 
 double aethermc_measure_area(const AetherMCEngine* eng, int32_t surf_idx) {
-  return eng->impl.measure_area(surf_idx);
+  return valid_surf(eng, surf_idx) ? eng->impl.measure_area(surf_idx) : 0.0;
 }
 
 void aethermc_volume_bbox(
@@ -182,6 +236,11 @@ void aethermc_volume_bbox(
     int32_t vol_idx,
     double min_out[3],
     double max_out[3]) {
+  if (!min_out || !max_out) return;
+  if (!valid_vol(eng, vol_idx)) {
+    for (int i = 0; i < 3; ++i) { min_out[i] = 0.0; max_out[i] = 0.0; }
+    return;
+  }
   const auto& vd = eng->impl.volume(vol_idx);
   for (int i = 0; i < 3; ++i) {
     min_out[i] = vd.bbox_min[i];
@@ -193,8 +252,12 @@ int32_t aethermc_load_file(
     AetherMCEngine* eng,
     const char* filename,
     double length_multiplier) {
-  if (!eng || !filename) return 0;
-  return eng->impl.load_and_build(filename, length_multiplier) ? 1 : 0;
+  if (!eng || !filename || !std::isfinite(length_multiplier) || length_multiplier <= 0.0) return 0;
+  try {
+    return eng->impl.load_and_build(filename, length_multiplier) ? 1 : 0;
+  } catch (...) {
+    return 0;
+  }
 }
 
 int32_t aethermc_num_volumes(const AetherMCEngine* eng) {
@@ -210,23 +273,23 @@ int32_t aethermc_implicit_complement_idx(const AetherMCEngine* eng) {
 }
 
 int32_t aethermc_volume_global_id(const AetherMCEngine* eng, int32_t vol_idx) {
-  return eng->impl.volume(vol_idx).global_id;
+  return valid_vol(eng, vol_idx) ? eng->impl.volume(vol_idx).global_id : -1;
 }
 
 const char* aethermc_volume_material(const AetherMCEngine* eng, int32_t vol_idx) {
-  return eng->impl.volume(vol_idx).material.c_str();
+  return valid_vol(eng, vol_idx) ? eng->impl.volume(vol_idx).material.c_str() : "";
 }
 
 int32_t aethermc_volume_is_implicit_complement(const AetherMCEngine* eng, int32_t vol_idx) {
-  return eng->impl.volume(vol_idx).is_implicit_complement ? 1 : 0;
+  return (valid_vol(eng, vol_idx) && eng->impl.volume(vol_idx).is_implicit_complement) ? 1 : 0;
 }
 
 int32_t aethermc_volume_is_graveyard(const AetherMCEngine* eng, int32_t vol_idx) {
-  return eng->impl.volume(vol_idx).is_graveyard ? 1 : 0;
+  return (valid_vol(eng, vol_idx) && eng->impl.volume(vol_idx).is_graveyard) ? 1 : 0;
 }
 
 int32_t aethermc_volume_is_watertight(const AetherMCEngine* eng, int32_t vol_idx) {
-  return (eng && eng->impl.volume_is_watertight(vol_idx)) ? 1 : 0;
+  return (valid_vol(eng, vol_idx) && eng->impl.volume_is_watertight(vol_idx)) ? 1 : 0;
 }
 
 int32_t aethermc_is_watertight(const AetherMCEngine* eng) {
@@ -234,11 +297,11 @@ int32_t aethermc_is_watertight(const AetherMCEngine* eng) {
 }
 
 int32_t aethermc_surface_global_id(const AetherMCEngine* eng, int32_t surf_idx) {
-  return eng->impl.surface(surf_idx).global_id;
+  return valid_surf(eng, surf_idx) ? eng->impl.surface(surf_idx).global_id : -1;
 }
 
 uint8_t aethermc_surface_bc(const AetherMCEngine* eng, int32_t surf_idx) {
-  return static_cast<uint8_t>(eng->impl.surface(surf_idx).bc);
+  return valid_surf(eng, surf_idx) ? static_cast<uint8_t>(eng->impl.surface(surf_idx).bc) : 0;
 }
 
 double aethermc_ray_fire_surface(
@@ -246,12 +309,16 @@ double aethermc_ray_fire_surface(
     int32_t surf_idx,
     const double org[3],
     const double dir[3]) {
+  if (!valid_surf(eng, surf_idx) || !org || !dir) {
+    return std::numeric_limits<double>::infinity();
+  }
   return eng->impl.ray_fire_surface(surf_idx, org, dir);
 }
 
 AetherMCStats aethermc_stats(const AetherMCEngine* eng) {
-  const auto& s = eng->impl.stats();
   AetherMCStats out{};
+  if (!eng) return out;
+  const auto& s = eng->impl.stats();
   out.num_volumes = s.num_volumes;
   out.num_surfaces = s.num_surfaces;
   out.num_unique_tris = s.num_unique_tris;
