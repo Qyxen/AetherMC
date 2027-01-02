@@ -6,23 +6,23 @@ The full benchmark methodology and latest results are maintained in the separate
 
 <div class="grid cards" markdown>
 
--   :material-lightning-bolt:{ .lg .middle } **Up to 70.7× Faster Ray Tracing**
+-   :material-lightning-bolt:{ .lg .middle } **Up to 67× Faster Ray Tracing (44.3× Faceted)**
 
     ---
 
-    L1-resident `Aether-ASD` analytic distillation + `QuadPack8` & `NC-BVH8` + ~3 ns CSDF collision short-circuiting — up to **1.32× faster than native CSG** in OpenMC.
+    `QuadPack8` + `NC-BVH8` + `~3 ns` CSDF delivers up to **44.3×** speedup over MOAB in strict faceted mode (**4.00×** vs. XDG on W7-X stellarator), and up to **67.0×** (`1T`) / **172×** (`16T`) with opt-in `Aether-ASD` (**3.26×** faster than native CSG on PWR 7×7).
 
--   :material-shield-check:{ .lg .middle } **Zero Cracks & Zero Polygonalization Bias**
-
-    ---
-
-    Strictly non-contracted FP64 shared-diagonal `QuadPack8` (`fp-contract=off`, **0 / 60,000** misses) plus exact analytic volume & smooth normals (`0.0 pcm` vs. CSG).
-
--   :material-cube-outline:{ .lg .middle } **37× Faster Unstructured Tet Mesh Tallies**
+-   :material-shield-check:{ .lg .middle } **Zero Cracks & Strict Validation**
 
     ---
 
-    `AetherMesh` scores flux and reaction rates over 3D tetrahedral meshes via Morton Z-order locality, branchless AVX2 4-plane stepping, and native `.vtk` export.
+    Strictly non-contracted FP64 shared-diagonal `QuadPack8` (`fp-contract=off`, **0 / 80,000** edge/vertex torture misses, **0 / 800,000** Embree 4 parity mismatches), strict `.h5m`/`.amc` validation, and zero chord-sagitta bias under `Aether-ASD`.
+
+-   :material-cube-outline:{ .lg .middle } **Up to 38.1× Faster Unstructured Tet Mesh Tallies**
+
+    ---
+
+    `AetherMesh` scores flux and reaction rates over 3D tetrahedral meshes via Morton Z-order locality, branchless AVX2 4-plane stepping, and native `.vtk` export — **up to 3.95× faster than XDG 0.14.1**.
 
 -   :material-atom:{ .lg .middle } **Native Zero-MOAB OpenMC Integration**
 
@@ -47,7 +47,7 @@ flowchart LR
 
     subgraph Engine["libaethermc (C++17 + OpenMP + AVX-512 / AVX2)"]
         CSDF["Anisotropic 64³ CSDF +<br/>Inscribed Spheres / Cylinders"]
-        ASD["Aether-ASD Per-Surface<br/>Analytic Distillation (L1 BVH8)"]
+        ASD["Aether-ASD Per-Surface<br/>Analytic Distillation (Opt-In)"]
         CONV["Convex Polytope Solver<br/>(AVX-512 PlanePack8, ≤ 48 planes)"]
         BVH["NC-BVH8 + Watertight FP64<br/>16-Tri QuadPack8 Leaves"]
         TMESH["AetherMesh (Morton Z-Order +<br/>AVX2 4-Plane Tet Stepping)"]
@@ -71,10 +71,10 @@ flowchart LR
 
 ## Core Technical Pillars
 
-1. **`Aether-ASD` — Per-Surface Watertight Analytic Surface Distillation**
-   Runs a strict 4-condition topological & geometric certification per CAD surface (zero boundary edges, tight vertex residual, area parity, consistent outward normal sign) to distill closed spheres, capped cylinders, and axisymmetric conic-frustum surfaces of revolution into L1/L2-resident AVX-512 analytic BVH8 trees. Adjacent volumes share identical analytic equations (**zero cracks**), memory shrinks up to **16.9×**, and polygonal chord-sagitta volume bias vanishes (`AETHERMC_ANALYTIC=0` restores strict faceted parity).
-2. **`QuadPack8` + `NC-BVH8` Watertight Faceted Engine**
-   Pairs adjacent same-surface triangles sharing a diagonal into 16-triangle FP64 SoA quads (`QuadPack8`, **2.6×** smaller RAM, non-contracted `fp-contract=off` shared-edge antisymmetry) inside an 8-wide conservative BVH8 that packs quantized normal cones into unused padding bytes (**0 extra bytes**) for directional subtree culling.
+1. **`QuadPack8` + `NC-BVH8` Watertight Faceted Engine (Default Mode)**
+   Pairs adjacent same-surface triangles sharing a diagonal into 16-triangle FP64 SoA quads (`QuadPack8`, `960 B` vs. `1,408 B`, `-ffp-contract=off` shared-edge antisymmetry) inside an 8-wide conservative BVH8 that packs quantized two-normal cones into unused padding bytes (**0 extra bytes**) for directional subtree culling.
+2. **`Aether-ASD` — Opt-In Per-Surface Analytic Distillation (`AETHERMC_ANALYTIC=1`)**
+   Disabled by default so faceted CAD ducts (e.g., VVER hex assemblies) remain polyhedral. When opted in, centered Gauss-Newton + $3\times 3$ Jacobi fitting, tightened 1.5% area/volume parity gates, PR #11 sagitta-clearance overlap checks, and iterative seam-closure co-certification distill spheres, arbitrary-axis/split-sector cylinders (`GCYL`), circular/annular caps (`DISK`), and Z-axisymmetric revolutions (`FRUSTUM`) with **0 cracks** and up to **6.7× lower peak RSS** than Double-Down.
 3. **Physics–Geometry Co-Design (Collision-First Bounded Transport)**
    Combines per-volume exact inscribed safe spheres/Z-cylinders with a per-volume-gated anisotropic $64^3$ Conservative Signed-Distance Field (CSDF). Whenever a sampled collision distance satisfies $\|\mathbf{r} - \mathbf{c}\|^2 < (D_{\text{safe}} - d_{\text{coll}})^2$, ray tracing short-circuits in **~3 ns** (zero `sqrt()`, zero BVH traversal) with **100% exact surface tracking**.
 4. **Automatic Convex-Polytope Fast Path**

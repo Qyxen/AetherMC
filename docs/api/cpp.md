@@ -56,7 +56,7 @@ struct Config {
   int max_convex_planes = 48;           // Max planes for convex-polytope fast path
   int small_vol_tri_threshold = 16;     // Direct SIMD scan threshold (no BVH)
   double neg_hit_tol = 1e-11;           // Negative-t corner roundoff tolerance
-  bool enable_analytic_surfaces = true; // Aether-ASD per-surface analytic distillation
+  bool enable_analytic_surfaces = false; // Pillar 5: Opt-in Aether-ASD (Config or AETHERMC_ANALYTIC=1)
 };
 
 struct RayHit {
@@ -102,6 +102,9 @@ bool load_amc(const std::string& filename, MeshInput& out, double length_multipl
 bool load_h5m(const std::string& filename, MeshInput& out, double length_multiplier = 1.0);
 bool load_file(const std::string& filename, MeshInput& out, double length_multiplier = 1.0);
 ```
+
+!!! note "Pure-HDF5 `.h5m` Reader Semantics"
+    `load_h5m` reads both sparse and dense `GEOM_SENSE_2` tags, honors `mat:<name>_comp` implicit complement assignments, requires exact `graveyard` group matches, rejects invalid `boundary:` conditions, and preserves unassigned volume material strings as `""` so downstream callers (such as OpenMC) can diagnose missing materials explicitly.
 
 ### `aethermc::Engine`
 

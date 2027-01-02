@@ -49,7 +49,7 @@ AetherMC exposes three clean, zero-MOAB interfaces backed by the same C++17 / Op
 
 | Variable | Values | Default | Description |
 | --- | --- | --- | --- |
-| `AETHERMC_ANALYTIC` | `0` \| `1` | `1` (enabled) | Overrides `Config.enable_analytic_surfaces` at runtime. Set `AETHERMC_ANALYTIC=0` to disable `Aether-ASD` analytic surface distillation and enforce strict faceted-mesh parity with DAGMC / Double-Down / XDG. |
+| `AETHERMC_ANALYTIC` | `0` \| `1` | `0` (disabled) | Overrides `Config.enable_analytic_surfaces` at runtime. Faceted-mesh parity with DAGMC / Double-Down / XDG is active by default; set `AETHERMC_ANALYTIC=1` to opt into `Aether-ASD` analytic surface distillation. |
 | `OMP_NUM_THREADS` | integer $\ge 1$ | system default | Controls OpenMP thread count for parallel BVH/CSDF construction, `ray_fire_batch`, `find_volume_batch`, `find_element_batch`, and OpenMC transport. |
 
 ---
