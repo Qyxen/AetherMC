@@ -1,4 +1,5 @@
 #include "aethermc/tetmesh.hpp"
+#include "binary_io.hpp"
 
 #include <algorithm>
 #include <atomic>
@@ -432,10 +433,31 @@ bool TetMesh::build(
     int32_t n_tets,
     const int32_t* tets,
     double length_multiplier) {
-  if (n_verts < 4 || n_tets < 1 || !vertices || !tets) return false;
+  constexpr int32_t MAX_VERTS = (std::numeric_limits<int32_t>::max)() / 3;
+  constexpr int32_t MAX_TETS = (std::numeric_limits<int32_t>::max)() / 4;
+  if (n_verts < 4 || n_tets < 1 || n_verts > MAX_VERTS || n_tets > MAX_TETS ||
+      !vertices || !tets) {
+    return false;
+  }
+  if (!std::isfinite(length_multiplier) || length_multiplier <= 0.0) {
+    return false;
+  }
+  for (int32_t i = 0; i < n_verts; ++i) {
+    if (!std::isfinite(vertices[3 * i + 0]) ||
+        !std::isfinite(vertices[3 * i + 1]) ||
+        !std::isfinite(vertices[3 * i + 2])) {
+      return false;
+    }
+  }
+  for (int32_t i = 0; i < n_tets; ++i) {
+    for (int k = 0; k < 4; ++k) {
+      int32_t vi = tets[4 * i + k];
+      if (vi < 0 || vi >= n_verts) return false;
+    }
+  }
   auto t_start = std::chrono::steady_clock::now();
 
-  double lm = (length_multiplier > 0.0) ? length_multiplier : 1.0;
+  double lm = length_multiplier;
   vertices_.resize(static_cast<size_t>(n_verts) * 3);
   bbox_min_[0] = bbox_min_[1] = bbox_min_[2] = INF_D;
   bbox_max_[0] = bbox_max_[1] = bbox_max_[2] = -INF_D;
@@ -1214,15 +1236,17 @@ void TetMesh::bbox(double min_out[3], double max_out[3]) const {
 //==============================================================================
 
 bool TetMesh::save_amsh(const std::string& filename) const {
+  if (num_vertices() < 4 || num_tets() < 1) return false;
   std::ofstream out(filename, std::ios::binary);
   if (!out) return false;
   const char magic[8] = {'A', 'E', 'T', 'H', 'M', 'S', 'H', '1'};
   uint32_t nv = static_cast<uint32_t>(num_vertices());
   uint32_t nt = static_cast<uint32_t>(num_tets());
   out.write(magic, 8);
-  out.write(reinterpret_cast<const char*>(&nv), sizeof(uint32_t));
-  out.write(reinterpret_cast<const char*>(&nt), sizeof(uint32_t));
-  out.write(reinterpret_cast<const char*>(vertices_.data()), vertices_.size() * sizeof(double));
+  detail::write_u32_le(out, nv);
+  detail::write_u32_le(out, nt);
+  if (!out) return false;
+  if (!detail::write_f64_le_array(out, vertices_.data(), vertices_.size())) return false;
   std::vector<int32_t> conn(static_cast<size_t>(nt) * 4);
   for (uint32_t i = 0; i < nt; ++i) {
     conn[4 * i + 0] = geom_[i].v[0];
@@ -1230,7 +1254,7 @@ bool TetMesh::save_amsh(const std::string& filename) const {
     conn[4 * i + 2] = geom_[i].v[2];
     conn[4 * i + 3] = geom_[i].v[3];
   }
-  out.write(reinterpret_cast<const char*>(conn.data()), conn.size() * sizeof(int32_t));
+  if (!detail::write_i32_le_array(out, conn.data(), conn.size())) return false;
   return out.good();
 }
 
@@ -1279,17 +1303,39 @@ namespace {
 bool load_amsh_raw(const std::string& filename, std::vector<double>& verts, std::vector<int32_t>& tets) {
   std::ifstream in(filename, std::ios::binary);
   if (!in) return false;
+
+  uint64_t file_size = 0;
+  if (!detail::stream_file_size(in, file_size) || file_size < 16) return false;
+
   char magic[8];
   in.read(magic, 8);
-  if (std::memcmp(magic, "AETHMSH1", 8) != 0) return false;
+  if (!in || std::memcmp(magic, "AETHMSH1", 8) != 0) return false;
+
   uint32_t nv = 0, nt = 0;
-  in.read(reinterpret_cast<char*>(&nv), sizeof(uint32_t));
-  in.read(reinterpret_cast<char*>(&nt), sizeof(uint32_t));
+  if (!detail::read_u32_le(in, nv) || !detail::read_u32_le(in, nt)) return false;
+
+  constexpr uint32_t MAX_VERTS = static_cast<uint32_t>((std::numeric_limits<int32_t>::max)() / 3);
+  constexpr uint32_t MAX_TETS = static_cast<uint32_t>((std::numeric_limits<int32_t>::max)() / 4);
+  if (nv < 4 || nt < 1 || nv > MAX_VERTS || nt > MAX_TETS) return false;
+
+  uint64_t v_bytes = 0, t_bytes = 0, expected = 16;
+  if (!detail::checked_mul_u64(nv, 24, v_bytes) ||
+      !detail::checked_mul_u64(nt, 16, t_bytes) ||
+      !detail::checked_add_u64(expected, v_bytes, expected) ||
+      !detail::checked_add_u64(expected, t_bytes, expected) ||
+      expected != file_size) {
+    return false;
+  }
+
   verts.resize(static_cast<size_t>(nv) * 3);
   tets.resize(static_cast<size_t>(nt) * 4);
-  in.read(reinterpret_cast<char*>(verts.data()), verts.size() * sizeof(double));
-  in.read(reinterpret_cast<char*>(tets.data()), tets.size() * sizeof(int32_t));
-  return in.good();
+  if (!detail::read_f64_le_array(in, verts.data(), verts.size()) ||
+      !detail::read_i32_le_array(in, tets.data(), tets.size())) {
+    verts.clear();
+    tets.clear();
+    return false;
+  }
+  return true;
 }
 
 bool load_vtk_raw(const std::string& filename, std::vector<double>& verts, std::vector<int32_t>& tets) {
@@ -1428,12 +1474,23 @@ bool load_h5m_tet4_raw(const std::string& filename, std::vector<double>& verts, 
     H5Aclose(attr);
   }
   hid_t sp_c = H5Dget_space(d_coords);
+  int nd_c = H5Sget_simple_extent_ndims(sp_c);
   hsize_t dims_c[2] = {0, 0};
-  H5Sget_simple_extent_dims(sp_c, dims_c, nullptr);
+  if (nd_c == 2) H5Sget_simple_extent_dims(sp_c, dims_c, nullptr);
   H5Sclose(sp_c);
+  constexpr hsize_t MAX_VERTS_H5 = static_cast<hsize_t>((std::numeric_limits<int32_t>::max)() / 3);
+  if (nd_c != 2 || dims_c[1] != 3 || dims_c[0] < 4 || dims_c[0] > MAX_VERTS_H5) {
+    H5Dclose(d_coords);
+    H5Fclose(file);
+    return false;
+  }
   verts.resize(static_cast<size_t>(dims_c[0]) * 3);
-  H5Dread(d_coords, H5T_NATIVE_DOUBLE, H5S_ALL, H5S_ALL, H5P_DEFAULT, verts.data());
+  herr_t r_c = H5Dread(d_coords, H5T_NATIVE_DOUBLE, H5S_ALL, H5S_ALL, H5P_DEFAULT, verts.data());
   H5Dclose(d_coords);
+  if (r_c < 0) {
+    H5Fclose(file);
+    return false;
+  }
 
   // Locate Tet4 connectivity dataset (/tstt/elements/Tet4/connectivity or any 4-col element group)
   const char* tet_paths[] = {"/tstt/elements/Tet4/connectivity", "/tstt/elements/Tet/connectivity"};
@@ -1475,23 +1532,37 @@ bool load_h5m_tet4_raw(const std::string& filename, std::vector<double>& verts, 
   if (d_conn < 0) { H5Fclose(file); return false; }
 
   hid_t sp_t = H5Dget_space(d_conn);
+  int nd_t = H5Sget_simple_extent_ndims(sp_t);
   hsize_t dims_t[2] = {0, 0};
-  H5Sget_simple_extent_dims(sp_t, dims_t, nullptr);
+  if (nd_t == 2) H5Sget_simple_extent_dims(sp_t, dims_t, nullptr);
   H5Sclose(sp_t);
-  if (dims_t[1] != 4 || dims_t[0] == 0) {
+  constexpr hsize_t MAX_TETS_H5 = static_cast<hsize_t>((std::numeric_limits<int32_t>::max)() / 4);
+  if (nd_t != 2 || dims_t[1] != 4 || dims_t[0] == 0 || dims_t[0] > MAX_TETS_H5) {
     H5Dclose(d_conn);
     H5Fclose(file);
     return false;
   }
 
   std::vector<uint64_t> conn64(static_cast<size_t>(dims_t[0]) * 4);
-  H5Dread(d_conn, H5T_NATIVE_UINT64, H5S_ALL, H5S_ALL, H5P_DEFAULT, conn64.data());
+  herr_t r_t = H5Dread(d_conn, H5T_NATIVE_UINT64, H5S_ALL, H5S_ALL, H5P_DEFAULT, conn64.data());
   H5Dclose(d_conn);
   H5Fclose(file);
+  if (r_t < 0) return false;
 
   tets.resize(conn64.size());
   for (size_t i = 0; i < conn64.size(); ++i) {
-    tets[i] = static_cast<int32_t>(conn64[i] - node_start_id);
+    if (conn64[i] < node_start_id) {
+      verts.clear();
+      tets.clear();
+      return false;
+    }
+    uint64_t idx = conn64[i] - node_start_id;
+    if (idx >= static_cast<uint64_t>(dims_c[0])) {
+      verts.clear();
+      tets.clear();
+      return false;
+    }
+    tets[i] = static_cast<int32_t>(idx);
   }
   return true;
 }

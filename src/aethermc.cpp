@@ -902,14 +902,39 @@ bool Engine::build(const MeshInput& input) {
   implicit_complement_idx_ = -1;
   stats_ = BuildStats{};
 
+  constexpr size_t MAX_IDX_3 = static_cast<size_t>((std::numeric_limits<int32_t>::max)() / 3);
+  constexpr size_t MAX_I32 = static_cast<size_t>((std::numeric_limits<int32_t>::max)());
+  if ((input.vertices.size() % 3) != 0 || (input.triangles.size() % 3) != 0 ||
+      input.volumes.size() > MAX_I32 || input.surfaces.size() > MAX_I32 ||
+      (input.vertices.size() / 3) > MAX_IDX_3 || (input.triangles.size() / 3) > MAX_IDX_3) {
+    return false;
+  }
+
   const int32_t n_vols = static_cast<int32_t>(input.volumes.size());
   const int32_t n_surfs = static_cast<int32_t>(input.surfaces.size());
   const int32_t n_verts = static_cast<int32_t>(input.vertices.size() / 3);
   const int32_t n_tris = static_cast<int32_t>(input.triangles.size() / 3);
 
   if (n_vols <= 0 || n_surfs <= 0 || n_verts <= 0 || n_tris <= 0 ||
-      static_cast<int32_t>(input.tri_surf_idx.size()) != n_tris) {
+      input.tri_surf_idx.size() != static_cast<size_t>(n_tris)) {
     return false;
+  }
+
+  for (double c : input.vertices) {
+    if (!std::isfinite(c)) return false;
+  }
+  for (int32_t vi : input.triangles) {
+    if (vi < 0 || vi >= n_verts) return false;
+  }
+  for (int32_t si : input.tri_surf_idx) {
+    if (si < 0 || si >= n_surfs) return false;
+  }
+  for (const auto& s : input.surfaces) {
+    if (s.fwd_vol_idx < -1 || s.fwd_vol_idx >= n_vols ||
+        s.bwd_vol_idx < -1 || s.bwd_vol_idx >= n_vols ||
+        static_cast<uint8_t>(s.bc) > static_cast<uint8_t>(BoundaryCondition::REFLECTIVE)) {
+      return false;
+    }
   }
 
   volumes_.resize(n_vols);

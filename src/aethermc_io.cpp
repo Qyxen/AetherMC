@@ -1,10 +1,13 @@
 #include "aethermc/aethermc.hpp"
+#include "binary_io.hpp"
 
 #include <algorithm>
 #include <cctype>
+#include <cmath>
 #include <cstring>
 #include <fstream>
 #include <iostream>
+#include <limits>
 #include <map>
 #include <set>
 #include <unordered_map>
@@ -40,66 +43,111 @@ inline std::string trim_str(const std::string& s) {
 // =============================================================================
 
 bool save_amc(const std::string& filename, const MeshInput& input) {
+  if (input.vertices.empty() || (input.vertices.size() % 3) != 0 ||
+      input.triangles.empty() || (input.triangles.size() % 3) != 0 ||
+      input.volumes.empty() || input.surfaces.empty()) {
+    return false;
+  }
+  const size_t nv_sz = input.vertices.size() / 3;
+  const size_t nt_sz = input.triangles.size() / 3;
+  if (input.tri_surf_idx.size() != nt_sz) return false;
+
+  constexpr size_t MAX_IDX_3 = static_cast<size_t>((std::numeric_limits<int32_t>::max)() / 3);
+  constexpr size_t MAX_I32 = static_cast<size_t>((std::numeric_limits<int32_t>::max)());
+  if (nv_sz > MAX_IDX_3 || nt_sz > MAX_IDX_3 ||
+      input.volumes.size() > MAX_I32 || input.surfaces.size() > MAX_I32) {
+    return false;
+  }
+
   std::ofstream out(filename, std::ios::binary);
   if (!out) return false;
 
-  int32_t n_verts = static_cast<int32_t>(input.vertices.size() / 3);
-  int32_t n_tris = static_cast<int32_t>(input.triangles.size() / 3);
+  int32_t n_verts = static_cast<int32_t>(nv_sz);
+  int32_t n_tris = static_cast<int32_t>(nt_sz);
   int32_t n_vols = static_cast<int32_t>(input.volumes.size());
   int32_t n_surfs = static_cast<int32_t>(input.surfaces.size());
 
   out.write(AMC_MAGIC, 8);
-  out.write(reinterpret_cast<const char*>(&AMC_VERSION), sizeof(uint32_t));
-  out.write(reinterpret_cast<const char*>(&n_verts), sizeof(int32_t));
-  out.write(reinterpret_cast<const char*>(&n_tris), sizeof(int32_t));
-  out.write(reinterpret_cast<const char*>(&n_vols), sizeof(int32_t));
-  out.write(reinterpret_cast<const char*>(&n_surfs), sizeof(int32_t));
+  detail::write_u32_le(out, AMC_VERSION);
+  detail::write_i32_le(out, n_verts);
+  detail::write_i32_le(out, n_tris);
+  detail::write_i32_le(out, n_vols);
+  detail::write_i32_le(out, n_surfs);
+  if (!out) return false;
 
-  out.write(reinterpret_cast<const char*>(input.vertices.data()),
-            static_cast<std::streamsize>(input.vertices.size() * sizeof(double)));
-  out.write(reinterpret_cast<const char*>(input.triangles.data()),
-            static_cast<std::streamsize>(input.triangles.size() * sizeof(int32_t)));
-  out.write(reinterpret_cast<const char*>(input.tri_surf_idx.data()),
-            static_cast<std::streamsize>(input.tri_surf_idx.size() * sizeof(int32_t)));
+  if (!detail::write_f64_le_array(out, input.vertices.data(), input.vertices.size())) return false;
+  if (!detail::write_i32_le_array(out, input.triangles.data(), input.triangles.size())) return false;
+  if (!detail::write_i32_le_array(out, input.tri_surf_idx.data(), input.tri_surf_idx.size())) return false;
 
   for (const auto& v : input.volumes) {
+    if (v.material.size() > (std::numeric_limits<uint32_t>::max)()) return false;
     uint8_t is_ic = v.is_implicit_complement ? 1 : 0;
     uint8_t is_gy = v.is_graveyard ? 1 : 0;
     uint32_t mlen = static_cast<uint32_t>(v.material.size());
-    out.write(reinterpret_cast<const char*>(&v.global_id), sizeof(int32_t));
-    out.write(reinterpret_cast<const char*>(&is_ic), sizeof(uint8_t));
-    out.write(reinterpret_cast<const char*>(&is_gy), sizeof(uint8_t));
-    out.write(reinterpret_cast<const char*>(&mlen), sizeof(uint32_t));
-    if (mlen > 0) out.write(v.material.data(), mlen);
+    detail::write_i32_le(out, v.global_id);
+    detail::write_u8(out, is_ic);
+    detail::write_u8(out, is_gy);
+    detail::write_u32_le(out, mlen);
+    if (mlen > 0) out.write(v.material.data(), static_cast<std::streamsize>(mlen));
+    if (!out) return false;
   }
 
   for (const auto& s : input.surfaces) {
     uint8_t bc = static_cast<uint8_t>(s.bc);
-    out.write(reinterpret_cast<const char*>(&s.global_id), sizeof(int32_t));
-    out.write(reinterpret_cast<const char*>(&s.fwd_vol_idx), sizeof(int32_t));
-    out.write(reinterpret_cast<const char*>(&s.bwd_vol_idx), sizeof(int32_t));
-    out.write(reinterpret_cast<const char*>(&bc), sizeof(uint8_t));
+    detail::write_i32_le(out, s.global_id);
+    detail::write_i32_le(out, s.fwd_vol_idx);
+    detail::write_i32_le(out, s.bwd_vol_idx);
+    detail::write_u8(out, bc);
+    if (!out) return false;
   }
 
   return static_cast<bool>(out);
 }
 
 bool load_amc(const std::string& filename, MeshInput& out, double length_multiplier) {
+  if (!std::isfinite(length_multiplier) || length_multiplier <= 0.0) return false;
+
   std::ifstream in(filename, std::ios::binary);
   if (!in) return false;
+
+  uint64_t file_size = 0;
+  if (!detail::stream_file_size(in, file_size) || file_size < 28) return false;
 
   char magic[8];
   uint32_t ver = 0;
   in.read(magic, 8);
-  in.read(reinterpret_cast<char*>(&ver), sizeof(uint32_t));
-  if (!in || std::memcmp(magic, AMC_MAGIC, 8) != 0 || ver != AMC_VERSION) return false;
+  if (!in || std::memcmp(magic, AMC_MAGIC, 8) != 0) return false;
+  if (!detail::read_u32_le(in, ver) || ver != AMC_VERSION) return false;
 
   int32_t n_verts = 0, n_tris = 0, n_vols = 0, n_surfs = 0;
-  in.read(reinterpret_cast<char*>(&n_verts), sizeof(int32_t));
-  in.read(reinterpret_cast<char*>(&n_tris), sizeof(int32_t));
-  in.read(reinterpret_cast<char*>(&n_vols), sizeof(int32_t));
-  in.read(reinterpret_cast<char*>(&n_surfs), sizeof(int32_t));
-  if (!in || n_verts <= 0 || n_tris <= 0 || n_vols <= 0 || n_surfs <= 0) return false;
+  if (!detail::read_i32_le(in, n_verts) || !detail::read_i32_le(in, n_tris) ||
+      !detail::read_i32_le(in, n_vols) || !detail::read_i32_le(in, n_surfs)) {
+    return false;
+  }
+  constexpr int32_t MAX_IDX_3 = (std::numeric_limits<int32_t>::max)() / 3;
+  if (n_verts <= 0 || n_tris <= 0 || n_vols <= 0 || n_surfs <= 0 ||
+      n_verts > MAX_IDX_3 || n_tris > MAX_IDX_3) {
+    return false;
+  }
+
+  // Validate required fixed payload size against remaining file bytes before allocating
+  uint64_t vert_bytes = 0, tri_bytes = 0, tsurf_bytes = 0, vol_hdr_bytes = 0, surf_bytes = 0;
+  uint64_t min_bytes = 28;
+  if (!detail::checked_mul_u64(static_cast<uint64_t>(n_verts), 24, vert_bytes) ||
+      !detail::checked_mul_u64(static_cast<uint64_t>(n_tris), 12, tri_bytes) ||
+      !detail::checked_mul_u64(static_cast<uint64_t>(n_tris), 4, tsurf_bytes) ||
+      !detail::checked_mul_u64(static_cast<uint64_t>(n_vols), 10, vol_hdr_bytes) ||
+      !detail::checked_mul_u64(static_cast<uint64_t>(n_surfs), 13, surf_bytes) ||
+      !detail::checked_add_u64(min_bytes, vert_bytes, min_bytes) ||
+      !detail::checked_add_u64(min_bytes, tri_bytes, min_bytes) ||
+      !detail::checked_add_u64(min_bytes, tsurf_bytes, min_bytes) ||
+      !detail::checked_add_u64(min_bytes, vol_hdr_bytes, min_bytes) ||
+      !detail::checked_add_u64(min_bytes, surf_bytes, min_bytes) ||
+      min_bytes > file_size) {
+    return false;
+  }
+
+  uint64_t rem_mat_bytes = file_size - min_bytes;
 
   out = MeshInput{};
   out.vertices.resize(static_cast<size_t>(n_verts) * 3);
@@ -108,38 +156,75 @@ bool load_amc(const std::string& filename, MeshInput& out, double length_multipl
   out.volumes.resize(static_cast<size_t>(n_vols));
   out.surfaces.resize(static_cast<size_t>(n_surfs));
 
-  in.read(reinterpret_cast<char*>(out.vertices.data()),
-          static_cast<std::streamsize>(out.vertices.size() * sizeof(double)));
-  in.read(reinterpret_cast<char*>(out.triangles.data()),
-          static_cast<std::streamsize>(out.triangles.size() * sizeof(int32_t)));
-  in.read(reinterpret_cast<char*>(out.tri_surf_idx.data()),
-          static_cast<std::streamsize>(out.tri_surf_idx.size() * sizeof(int32_t)));
+  if (!detail::read_f64_le_array(in, out.vertices.data(), out.vertices.size()) ||
+      !detail::read_i32_le_array(in, out.triangles.data(), out.triangles.size()) ||
+      !detail::read_i32_le_array(in, out.tri_surf_idx.data(), out.tri_surf_idx.size())) {
+    out = MeshInput{};
+    return false;
+  }
 
-  if (length_multiplier != 1.0) {
-    for (double& c : out.vertices) c *= length_multiplier;
+  for (double& c : out.vertices) {
+    c *= length_multiplier;
+    if (!std::isfinite(c)) {
+      out = MeshInput{};
+      return false;
+    }
+  }
+  for (int32_t v_idx : out.triangles) {
+    if (v_idx < 0 || v_idx >= n_verts) {
+      out = MeshInput{};
+      return false;
+    }
+  }
+  for (int32_t s_idx : out.tri_surf_idx) {
+    if (s_idx < 0 || s_idx >= n_surfs) {
+      out = MeshInput{};
+      return false;
+    }
   }
 
   for (int32_t i = 0; i < n_vols; ++i) {
     uint8_t is_ic = 0, is_gy = 0;
     uint32_t mlen = 0;
-    in.read(reinterpret_cast<char*>(&out.volumes[i].global_id), sizeof(int32_t));
-    in.read(reinterpret_cast<char*>(&is_ic), sizeof(uint8_t));
-    in.read(reinterpret_cast<char*>(&is_gy), sizeof(uint8_t));
-    in.read(reinterpret_cast<char*>(&mlen), sizeof(uint32_t));
+    if (!detail::read_i32_le(in, out.volumes[i].global_id) ||
+        !detail::read_u8(in, is_ic) ||
+        !detail::read_u8(in, is_gy) ||
+        !detail::read_u32_le(in, mlen) ||
+        static_cast<uint64_t>(mlen) > rem_mat_bytes) {
+      out = MeshInput{};
+      return false;
+    }
+    rem_mat_bytes -= static_cast<uint64_t>(mlen);
     out.volumes[i].is_implicit_complement = (is_ic != 0);
     out.volumes[i].is_graveyard = (is_gy != 0);
     if (mlen > 0) {
       out.volumes[i].material.resize(mlen);
-      in.read(&out.volumes[i].material[0], mlen);
+      if (!in.read(&out.volumes[i].material[0], static_cast<std::streamsize>(mlen))) {
+        out = MeshInput{};
+        return false;
+      }
     }
+  }
+  if (rem_mat_bytes != 0) {
+    out = MeshInput{};
+    return false;
   }
 
   for (int32_t i = 0; i < n_surfs; ++i) {
     uint8_t bc = 0;
-    in.read(reinterpret_cast<char*>(&out.surfaces[i].global_id), sizeof(int32_t));
-    in.read(reinterpret_cast<char*>(&out.surfaces[i].fwd_vol_idx), sizeof(int32_t));
-    in.read(reinterpret_cast<char*>(&out.surfaces[i].bwd_vol_idx), sizeof(int32_t));
-    in.read(reinterpret_cast<char*>(&bc), sizeof(uint8_t));
+    if (!detail::read_i32_le(in, out.surfaces[i].global_id) ||
+        !detail::read_i32_le(in, out.surfaces[i].fwd_vol_idx) ||
+        !detail::read_i32_le(in, out.surfaces[i].bwd_vol_idx) ||
+        !detail::read_u8(in, bc)) {
+      out = MeshInput{};
+      return false;
+    }
+    if (out.surfaces[i].fwd_vol_idx < -1 || out.surfaces[i].fwd_vol_idx >= n_vols ||
+        out.surfaces[i].bwd_vol_idx < -1 || out.surfaces[i].bwd_vol_idx >= n_vols ||
+        bc > static_cast<uint8_t>(BoundaryCondition::REFLECTIVE)) {
+      out = MeshInput{};
+      return false;
+    }
     out.surfaces[i].bc = static_cast<BoundaryCondition>(bc);
   }
 
