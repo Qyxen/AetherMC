@@ -354,6 +354,211 @@ bool solve_3x3(double A[3][3], double b[3], double x[3]) {
   return true;
 }
 
+void sym_eigen_3x3(const double C_in[3][3], double evals[3], double evecs[3][3]) {
+  double A[3][3];
+  for (int i = 0; i < 3; ++i) {
+    for (int j = 0; j < 3; ++j) {
+      A[i][j] = C_in[i][j];
+      evecs[i][j] = (i == j) ? 1.0 : 0.0;
+    }
+  }
+  for (int iter = 0; iter < 32; ++iter) {
+    int p = 0, q = 1;
+    double best = std::abs(A[0][1]);
+    if (std::abs(A[0][2]) > best) { best = std::abs(A[0][2]); p = 0; q = 2; }
+    if (std::abs(A[1][2]) > best) { best = std::abs(A[1][2]); p = 1; q = 2; }
+    if (best <= 1e-18) break;
+    double app = A[p][p], aqq = A[q][q], apq = A[p][q];
+    double tau = (aqq - app) / (2.0 * apq);
+    double t = (tau >= 0.0)
+        ? (1.0 / (tau + std::sqrt(1.0 + tau * tau)))
+        : (-1.0 / (-tau + std::sqrt(1.0 + tau * tau)));
+    double c = 1.0 / std::sqrt(1.0 + t * t);
+    double s = t * c;
+    double v_tau = s / (1.0 + c);
+    A[p][p] = app - t * apq;
+    A[q][q] = aqq + t * apq;
+    A[p][q] = A[q][p] = 0.0;
+    for (int r = 0; r < 3; ++r) {
+      if (r != p && r != q) {
+        double arp = A[r][p], arq = A[r][q];
+        A[r][p] = A[p][r] = arp - s * (arq + v_tau * arp);
+        A[r][q] = A[q][r] = arq + s * (arp - v_tau * arq);
+      }
+      double vrp = evecs[r][p], vrq = evecs[r][q];
+      evecs[r][p] = c * vrp - s * vrq;
+      evecs[r][q] = s * vrp + c * vrq;
+    }
+  }
+  int ord[3] = {0, 1, 2};
+  for (int i = 0; i < 3; ++i)
+    for (int j = i + 1; j < 3; ++j)
+      if (A[ord[j]][ord[j]] < A[ord[i]][ord[i]]) std::swap(ord[i], ord[j]);
+  double tmp_vecs[3][3];
+  for (int k = 0; k < 3; ++k) {
+    evals[k] = A[ord[k]][ord[k]];
+    for (int r = 0; r < 3; ++r) tmp_vecs[r][k] = evecs[r][ord[k]];
+  }
+  for (int r = 0; r < 3; ++r)
+    for (int k = 0; k < 3; ++k) evecs[r][k] = tmp_vecs[r][k];
+}
+
+void orthonormal_basis_from_axis(const double u[3], double e1[3], double e2[3]) {
+  double a[3] = {
+      (std::abs(u[0]) < 0.8) ? 1.0 : 0.0,
+      (std::abs(u[0]) < 0.8) ? 0.0 : 1.0,
+      0.0,
+  };
+  double d = a[0] * u[0] + a[1] * u[1] + a[2] * u[2];
+  e1[0] = a[0] - d * u[0];
+  e1[1] = a[1] - d * u[1];
+  e1[2] = a[2] - d * u[2];
+  double l1 = std::sqrt(e1[0] * e1[0] + e1[1] * e1[1] + e1[2] * e1[2]);
+  e1[0] /= l1; e1[1] /= l1; e1[2] /= l1;
+  e2[0] = u[1] * e1[2] - u[2] * e1[1];
+  e2[1] = u[2] * e1[0] - u[0] * e1[2];
+  e2[2] = u[0] * e1[1] - u[1] * e1[0];
+}
+
+bool fit_circle_2d_centered(
+    const std::vector<std::pair<double, double>>& pts,
+    double& cx_out, double& cy_out, double& r_out, double& max_res_out) {
+  if (pts.size() < 4) return false;
+  double mx = 0.0, my = 0.0;
+  for (const auto& p : pts) { mx += p.first; my += p.second; }
+  mx /= static_cast<double>(pts.size());
+  my /= static_cast<double>(pts.size());
+
+  double A[3][3] = {}, b[3] = {}, sol[3] = {};
+  for (const auto& p : pts) {
+    double x = p.first - mx, y = p.second - my;
+    double row[3] = {2.0 * x, 2.0 * y, 1.0};
+    double rhs = x * x + y * y;
+    for (int r = 0; r < 3; ++r) {
+      b[r] += row[r] * rhs;
+      for (int c = 0; c < 3; ++c) A[r][c] += row[r] * row[c];
+    }
+  }
+  if (!solve_3x3(A, b, sol)) return false;
+  double cx = sol[0], cy = sol[1];
+  double r2 = sol[2] + cx * cx + cy * cy;
+  if (r2 <= 0.0) return false;
+  double R = std::sqrt(r2);
+
+  // Gauss-Newton Euclidean residual polish (converges to machine precision even on partial arcs)
+  for (int it = 0; it < 5; ++it) {
+    double JtJ[3][3] = {}, Jtr[3] = {}, step[3] = {};
+    for (const auto& p : pts) {
+      double dx = (p.first - mx) - cx;
+      double dy = (p.second - my) - cy;
+      double d = std::sqrt(dx * dx + dy * dy);
+      if (d <= 1e-18) continue;
+      double err = d - R;
+      double j[3] = {-dx / d, -dy / d, -1.0};
+      for (int r = 0; r < 3; ++r) {
+        Jtr[r] -= j[r] * err;
+        for (int c = 0; c < 3; ++c) JtJ[r][c] += j[r] * j[c];
+      }
+    }
+    if (!solve_3x3(JtJ, Jtr, step)) break;
+    if (std::abs(step[2]) > 0.25 * R) break;
+    cx += step[0]; cy += step[1]; R += step[2];
+    if (R <= 0.0) return false;
+    if (step[0] * step[0] + step[1] * step[1] + step[2] * step[2] < 1e-26 * R * R) break;
+  }
+
+  double max_res = 0.0;
+  for (const auto& p : pts) {
+    double dx = (p.first - mx) - cx;
+    double dy = (p.second - my) - cy;
+    max_res = std::max(max_res, std::abs(std::sqrt(dx * dx + dy * dy) - R));
+  }
+  cx_out = cx + mx;
+  cy_out = cy + my;
+  r_out = R;
+  max_res_out = max_res;
+  return true;
+}
+
+bool fit_sphere_centered(
+    const MeshInput& mi, const std::unordered_set<int32_t>& vset,
+    double& cx_out, double& cy_out, double& cz_out, double& r_out, double& max_res_out) {
+  if (vset.size() < 6) return false;
+  double mx = 0.0, my = 0.0, mz = 0.0;
+  for (int32_t vi : vset) {
+    mx += mi.vertices[3 * vi + 0];
+    my += mi.vertices[3 * vi + 1];
+    mz += mi.vertices[3 * vi + 2];
+  }
+  double inv_n = 1.0 / static_cast<double>(vset.size());
+  mx *= inv_n; my *= inv_n; mz *= inv_n;
+
+  double A[4][4] = {}, b[4] = {}, sol[4] = {};
+  for (int32_t vi : vset) {
+    double x = mi.vertices[3 * vi + 0] - mx;
+    double y = mi.vertices[3 * vi + 1] - my;
+    double z = mi.vertices[3 * vi + 2] - mz;
+    double row[4] = {2.0 * x, 2.0 * y, 2.0 * z, 1.0};
+    double rhs = x * x + y * y + z * z;
+    for (int r = 0; r < 4; ++r) {
+      b[r] += row[r] * rhs;
+      for (int c = 0; c < 4; ++c) A[r][c] += row[r] * row[c];
+    }
+  }
+  if (!solve_4x4(A, b, sol)) return false;
+  double cx = sol[0], cy = sol[1], cz = sol[2];
+  double r2 = sol[3] + cx * cx + cy * cy + cz * cz;
+  if (r2 <= 0.0) return false;
+  double R = std::sqrt(r2);
+
+  for (int it = 0; it < 4; ++it) {
+    double JtJ[4][4] = {}, Jtr[4] = {}, step[4] = {};
+    for (int32_t vi : vset) {
+      double dx = (mi.vertices[3 * vi + 0] - mx) - cx;
+      double dy = (mi.vertices[3 * vi + 1] - my) - cy;
+      double dz = (mi.vertices[3 * vi + 2] - mz) - cz;
+      double d = std::sqrt(dx * dx + dy * dy + dz * dz);
+      if (d <= 1e-18) continue;
+      double err = d - R;
+      double j[4] = {-dx / d, -dy / d, -dz / d, -1.0};
+      for (int r = 0; r < 4; ++r) {
+        Jtr[r] -= j[r] * err;
+        for (int c = 0; c < 4; ++c) JtJ[r][c] += j[r] * j[c];
+      }
+    }
+    if (!solve_4x4(JtJ, Jtr, step)) break;
+    if (std::abs(step[3]) > 0.25 * R) break;
+    cx += step[0]; cy += step[1]; cz += step[2]; R += step[3];
+    if (R <= 0.0) return false;
+    if (step[0] * step[0] + step[1] * step[1] + step[2] * step[2] + step[3] * step[3] < 1e-26 * R * R) break;
+  }
+
+  double max_res = 0.0;
+  for (int32_t vi : vset) {
+    double dx = (mi.vertices[3 * vi + 0] - mx) - cx;
+    double dy = (mi.vertices[3 * vi + 1] - my) - cy;
+    double dz = (mi.vertices[3 * vi + 2] - mz) - cz;
+    max_res = std::max(max_res, std::abs(std::sqrt(dx * dx + dy * dy + dz * dz) - R));
+  }
+  cx_out = cx + mx; cy_out = cy + my; cz_out = cz + mz;
+  r_out = R;
+  max_res_out = max_res;
+  return true;
+}
+
+void set_general_cyl_aabb(AnalyticSurf& as) {
+  for (int a = 0; a < 3; ++a) {
+    double p_lo = as.p0[a];
+    double p_hi = as.p0[a] + as.len * as.ax[a];
+    double ext = as.r * std::sqrt(std::max(0.0, 1.0 - as.ax[a] * as.ax[a]));
+    as.bmin[a] = std::min(p_lo, p_hi) - ext;
+    as.bmax[a] = std::max(p_lo, p_hi) + ext;
+  }
+  as.cx = as.p0[0] + 0.5 * as.len * as.ax[0];
+  as.cy = as.p0[1] + 0.5 * as.len * as.ax[1];
+  as.cz = as.p0[2] + 0.5 * as.len * as.ax[2];
+}
+
 bool is_closed_manifold_surface(const MeshInput& mi, const std::vector<int32_t>& tris) {
   std::unordered_map<uint64_t, int> ecnt;
   ecnt.reserve(tris.size() * 2);
@@ -418,78 +623,57 @@ AnalyticSurf distill_single_surface(
   constexpr double kMaxVolRelErr = 0.015;
   constexpr double kMinNormalCos = 0.99; // ~8.1 deg max facet-to-analytic normal deviation
 
-  // 1) EXACT SPHERE
+  // 1) EXACT SPHERE (centered for machine precision anywhere in 3D space)
   {
-    double A[4][4] = {}, b[4] = {}, sol[4] = {};
-    for (int32_t vi : vset) {
-      const double* p = &mi.vertices[3 * vi];
-      double row[4] = {2.0 * p[0], 2.0 * p[1], 2.0 * p[2], 1.0};
-      double rhs = p[0] * p[0] + p[1] * p[1] + p[2] * p[2];
-      for (int r = 0; r < 4; ++r) {
-        b[r] += row[r] * rhs;
-        for (int c = 0; c < 4; ++c) A[r][c] += row[r] * row[c];
-      }
-    }
-    if (solve_4x4(A, b, sol)) {
-      double cx = sol[0], cy = sol[1], cz = sol[2];
-      double r2 = sol[3] + cx * cx + cy * cy + cz * cz;
-      if (r2 > 0.0) {
-        double R = std::sqrt(r2);
-        double max_res = 0.0;
-        for (int32_t vi : vset) {
-          const double* p = &mi.vertices[3 * vi];
-          double dr = std::abs(std::sqrt((p[0] - cx) * (p[0] - cx) + (p[1] - cy) * (p[1] - cy) +
-                                         (p[2] - cz) * (p[2] - cz)) - R);
-          if (dr > max_res) max_res = dr;
+    double cx = 0.0, cy = 0.0, cz = 0.0, R = 0.0, max_res = 0.0;
+    if (fit_sphere_centered(mi, vset, cx, cy, cz, R, max_res)) {
+      double a_ana = 4.0 * PI * R * R;
+      double v_ana = (4.0 / 3.0) * PI * R * R * R;
+      if (max_res <= rel_tol * R &&
+          std::abs(mesh_area - a_ana) <= kMaxAreaRelErr * a_ana &&
+          std::abs(mesh_vol_abs - v_ana) <= kMaxVolRelErr * v_ana) {
+        double dot_sum = 0.0;
+        bool norm_ok = true;
+        for (int32_t ti : tris) {
+          const double* p0 = &mi.vertices[3 * mi.triangles[3 * ti + 0]];
+          const double* p1 = &mi.vertices[3 * mi.triangles[3 * ti + 1]];
+          const double* p2 = &mi.vertices[3 * mi.triangles[3 * ti + 2]];
+          double e1[3] = {p1[0] - p0[0], p1[1] - p0[1], p1[2] - p0[2]};
+          double e2[3] = {p2[0] - p0[0], p2[1] - p0[1], p2[2] - p0[2]};
+          double nx = e1[1] * e2[2] - e1[2] * e2[1];
+          double ny = e1[2] * e2[0] - e1[0] * e2[2];
+          double nz = e1[0] * e2[1] - e1[1] * e2[0];
+          double nl = std::sqrt(nx * nx + ny * ny + nz * nz);
+          if (nl <= 1e-18) continue;
+          double mx = (p0[0] + p1[0] + p2[0]) / 3.0 - cx;
+          double my = (p0[1] + p1[1] + p2[1]) / 3.0 - cy;
+          double mz = (p0[2] + p1[2] + p2[2]) / 3.0 - cz;
+          double ml = std::sqrt(mx * mx + my * my + mz * mz);
+          if (ml <= 1e-18) continue;
+          double d = (nx * mx + ny * my + nz * mz) / (nl * ml);
+          if (std::abs(d) < kMinNormalCos || (dot_sum != 0.0 && d * dot_sum < 0.0)) { norm_ok = false; break; }
+          dot_sum += d;
         }
-        double a_ana = 4.0 * PI * R * R;
-        double v_ana = (4.0 / 3.0) * PI * R * R * R;
-        if (max_res <= rel_tol * R &&
-            std::abs(mesh_area - a_ana) <= kMaxAreaRelErr * a_ana &&
-            std::abs(mesh_vol_abs - v_ana) <= kMaxVolRelErr * v_ana) {
-          double dot_sum = 0.0;
-          bool norm_ok = true;
-          for (int32_t ti : tris) {
-            const double* p0 = &mi.vertices[3 * mi.triangles[3 * ti + 0]];
-            const double* p1 = &mi.vertices[3 * mi.triangles[3 * ti + 1]];
-            const double* p2 = &mi.vertices[3 * mi.triangles[3 * ti + 2]];
-            double e1[3] = {p1[0] - p0[0], p1[1] - p0[1], p1[2] - p0[2]};
-            double e2[3] = {p2[0] - p0[0], p2[1] - p0[1], p2[2] - p0[2]};
-            double nx = e1[1] * e2[2] - e1[2] * e2[1];
-            double ny = e1[2] * e2[0] - e1[0] * e2[2];
-            double nz = e1[0] * e2[1] - e1[1] * e2[0];
-            double nl = std::sqrt(nx * nx + ny * ny + nz * nz);
-            if (nl <= 1e-18) continue;
-            double mx = (p0[0] + p1[0] + p2[0]) / 3.0 - cx;
-            double my = (p0[1] + p1[1] + p2[1]) / 3.0 - cy;
-            double mz = (p0[2] + p1[2] + p2[2]) / 3.0 - cz;
-            double ml = std::sqrt(mx * mx + my * my + mz * mz);
-            if (ml <= 1e-18) continue;
-            double d = (nx * mx + ny * my + nz * mz) / (nl * ml);
-            if (std::abs(d) < kMinNormalCos || (dot_sum != 0.0 && d * dot_sum < 0.0)) { norm_ok = false; break; }
-            dot_sum += d;
-          }
-          if (norm_ok && std::abs(dot_sum) > 0.5) {
-            as.kind = AnalyticKind::SPHERE;
-            as.cx = cx; as.cy = cy; as.cz = cz;
-            as.r = R; as.r2 = R * R;
-            as.sign_fwd = (dot_sum > 0.0) ? 1.0 : -1.0;
-            as.area = a_ana;
-            as.signed_vol = as.sign_fwd * (4.0 / 3.0) * PI * R * R * R;
-            as.bmin[0] = cx - R; as.bmax[0] = cx + R;
-            as.bmin[1] = cy - R; as.bmax[1] = cy + R;
-            as.bmin[2] = cz - R; as.bmax[2] = cz + R;
-            return as;
-          }
+        if (norm_ok && std::abs(dot_sum) > 0.5) {
+          as.kind = AnalyticKind::SPHERE;
+          as.cx = cx; as.cy = cy; as.cz = cz;
+          as.r = R; as.r2 = R * R;
+          as.sign_fwd = (dot_sum > 0.0) ? 1.0 : -1.0;
+          as.area = a_ana;
+          as.signed_vol = as.sign_fwd * (4.0 / 3.0) * PI * R * R * R;
+          as.bmin[0] = cx - R; as.bmax[0] = cx + R;
+          as.bmin[1] = cy - R; as.bmax[1] = cy + R;
+          as.bmin[2] = cz - R; as.bmax[2] = cz + R;
+          return as;
         }
       }
     }
   }
 
-  // 2) EXACT CAPPED Z-CYLINDER
+  // 2) EXACT CAPPED ARBITRARY-AXIS CYLINDER (supports Z, X, Y, and tilted/off-axis tubes)
   {
-    std::unordered_set<int32_t> side_v;
-    bool caps_ok = true;
+    struct AxisCluster { double nx = 0.0, ny = 0.0, nz = 0.0, area = 0.0; };
+    std::vector<AxisCluster> cand_axes;
     for (int32_t ti : tris) {
       const double* p0 = &mi.vertices[3 * mi.triangles[3 * ti + 0]];
       const double* p1 = &mi.vertices[3 * mi.triangles[3 * ti + 1]];
@@ -501,87 +685,188 @@ AnalyticSurf distill_single_surface(
       double nz = e1[0] * e2[1] - e1[1] * e2[0];
       double nl = std::sqrt(nx * nx + ny * ny + nz * nz);
       if (nl <= 1e-18) continue;
-      if (std::abs(nz / nl) > 0.999) {
-        double zm = (p0[2] + p1[2] + p2[2]) / 3.0;
-        if (std::abs(zm - lo[2]) > tol && std::abs(zm - hi[2]) > tol) { caps_ok = false; break; }
-      } else {
-        for (int k = 0; k < 3; ++k) side_v.insert(mi.triangles[3 * ti + k]);
+      double ux = nx / nl, uy = ny / nl, uz = nz / nl;
+      // Canonical hemisphere orientation
+      if (uz < -1e-9 || (std::abs(uz) <= 1e-9 && (uy < -1e-9 || (std::abs(uy) <= 1e-9 && ux < 0.0)))) {
+        ux = -ux; uy = -uy; uz = -uz;
+      }
+      bool merged = false;
+      for (auto& cl : cand_axes) {
+        double clen = std::sqrt(cl.nx * cl.nx + cl.ny * cl.ny + cl.nz * cl.nz);
+        if (clen > 0.0 && (ux * cl.nx + uy * cl.ny + uz * cl.nz) / clen > 0.9999) {
+          cl.nx += 0.5 * nl * ux;
+          cl.ny += 0.5 * nl * uy;
+          cl.nz += 0.5 * nl * uz;
+          cl.area += 0.5 * nl;
+          merged = true;
+          break;
+        }
+      }
+      if (!merged && cand_axes.size() < 64) {
+        cand_axes.push_back({0.5 * nl * ux, 0.5 * nl * uy, 0.5 * nl * uz, 0.5 * nl});
       }
     }
-    if (caps_ok && side_v.size() >= 8) {
-      double A[3][3] = {}, b[3] = {}, sol[3] = {};
-      for (int32_t vi : side_v) {
-        double x = mi.vertices[3 * vi], y = mi.vertices[3 * vi + 1];
-        double row[3] = {2.0 * x, 2.0 * y, 1.0};
-        double rhs = x * x + y * y;
-        for (int r = 0; r < 3; ++r) {
-          b[r] += row[r] * rhs;
-          for (int c = 0; c < 3; ++c) A[r][c] += row[r] * row[c];
+    std::sort(cand_axes.begin(), cand_axes.end(),
+              [](const AxisCluster& a, const AxisCluster& b) { return a.area > b.area; });
+
+    size_t max_try = std::min<size_t>(4, cand_axes.size());
+    for (size_t ca = 0; ca < max_try; ++ca) {
+      double clen = std::sqrt(cand_axes[ca].nx * cand_axes[ca].nx +
+                              cand_axes[ca].ny * cand_axes[ca].ny +
+                              cand_axes[ca].nz * cand_axes[ca].nz);
+      if (clen <= 1e-18) continue;
+      double u0[3] = {cand_axes[ca].nx / clen, cand_axes[ca].ny / clen, cand_axes[ca].nz / clen};
+
+      // Refine axis using covariance of all non-cap barrel triangles
+      double cov[3][3] = {};
+      size_t n_caps = 0, n_side = 0;
+      bool oblique_bad = false;
+      for (int32_t ti : tris) {
+        const double* p0 = &mi.vertices[3 * mi.triangles[3 * ti + 0]];
+        const double* p1 = &mi.vertices[3 * mi.triangles[3 * ti + 1]];
+        const double* p2 = &mi.vertices[3 * mi.triangles[3 * ti + 2]];
+        double e1[3] = {p1[0] - p0[0], p1[1] - p0[1], p1[2] - p0[2]};
+        double e2[3] = {p2[0] - p0[0], p2[1] - p0[1], p2[2] - p0[2]};
+        double nx = e1[1] * e2[2] - e1[2] * e2[1];
+        double ny = e1[2] * e2[0] - e1[0] * e2[2];
+        double nz = e1[0] * e2[1] - e1[1] * e2[0];
+        double nl = std::sqrt(nx * nx + ny * ny + nz * nz);
+        if (nl <= 1e-18) continue;
+        double ux = nx / nl, uy = ny / nl, uz = nz / nl;
+        double ad = std::abs(ux * u0[0] + uy * u0[1] + uz * u0[2]);
+        if (ad > 0.999) {
+          n_caps++;
+        } else if (ad < 0.02) {
+          n_side++;
+          double w = 0.5 * nl;
+          double uv[3] = {ux, uy, uz};
+          for (int r = 0; r < 3; ++r)
+            for (int c = 0; c < 3; ++c) cov[r][c] += w * uv[r] * uv[c];
+        } else {
+          oblique_bad = true;
+          break;
         }
       }
-      if (solve_3x3(A, b, sol)) {
-        double cx = sol[0], cy = sol[1];
-        double r2 = sol[2] + cx * cx + cy * cy;
-        if (r2 > 0.0) {
-          double R = std::sqrt(r2);
-          double max_res = 0.0;
-          for (int32_t vi : side_v) {
-            double dx = mi.vertices[3 * vi] - cx, dy = mi.vertices[3 * vi + 1] - cy;
-            max_res = std::max(max_res, std::abs(std::sqrt(dx * dx + dy * dy) - R));
-          }
-          double H = hi[2] - lo[2];
-          double a_ana = 2.0 * PI * R * H + 2.0 * PI * R * R;
-          double v_ana = PI * R * R * H;
-          if (max_res <= rel_tol * R && H > 1e-6 &&
-              std::abs(mesh_area - a_ana) <= kMaxAreaRelErr * a_ana &&
-              std::abs(mesh_vol_abs - v_ana) <= kMaxVolRelErr * v_ana) {
-            double dot_sum = 0.0;
-            bool norm_ok = true;
-            for (int32_t ti : tris) {
-              const double* p0 = &mi.vertices[3 * mi.triangles[3 * ti + 0]];
-              const double* p1 = &mi.vertices[3 * mi.triangles[3 * ti + 1]];
-              const double* p2 = &mi.vertices[3 * mi.triangles[3 * ti + 2]];
-              double e1[3] = {p1[0] - p0[0], p1[1] - p0[1], p1[2] - p0[2]};
-              double e2[3] = {p2[0] - p0[0], p2[1] - p0[1], p2[2] - p0[2]};
-              double nx = e1[1] * e2[2] - e1[2] * e2[1];
-              double ny = e1[2] * e2[0] - e1[0] * e2[2];
-              double nz = e1[0] * e2[1] - e1[1] * e2[0];
-              double nl = std::sqrt(nx * nx + ny * ny + nz * nz);
-              if (nl <= 1e-18) continue;
-              double d = 0.0;
-              if (std::abs(nz / nl) > 0.999) {
-                double zm = (p0[2] + p1[2] + p2[2]) / 3.0;
-                d = (zm > 0.5 * (lo[2] + hi[2])) ? (nz / nl) : (-nz / nl);
-              } else {
-                double mx = (p0[0] + p1[0] + p2[0]) / 3.0 - cx;
-                double my = (p0[1] + p1[1] + p2[1]) / 3.0 - cy;
-                double ml = std::sqrt(mx * mx + my * my);
-                if (ml <= 1e-18) continue;
-                d = (nx * mx + ny * my) / (nl * ml);
-              }
-              if (std::abs(d) < kMinNormalCos || (dot_sum != 0.0 && d * dot_sum < 0.0)) { norm_ok = false; break; }
-              dot_sum += d;
-            }
-            if (norm_ok && std::abs(dot_sum) > 0.5) {
-              as.kind = AnalyticKind::GCYL;
-              as.cx = cx; as.cy = cy; as.cz = 0.5 * (lo[2] + hi[2]);
-              as.p0[0] = cx; as.p0[1] = cy; as.p0[2] = lo[2];
-              as.ax[0] = 0.0; as.ax[1] = 0.0; as.ax[2] = 1.0;
-              as.len = H;
-              as.r = R; as.r2 = R * R;
-              as.zmin = lo[2]; as.zmax = hi[2];
-              as.has_caps = true;
-              as.has_sector = false;
-              as.sign_fwd = (dot_sum > 0.0) ? 1.0 : -1.0;
-              as.area = a_ana;
-              as.signed_vol = as.sign_fwd * PI * R * R * H;
-              as.bmin[0] = cx - R; as.bmax[0] = cx + R;
-              as.bmin[1] = cy - R; as.bmax[1] = cy + R;
-              as.bmin[2] = lo[2]; as.bmax[2] = hi[2];
-              return as;
-            }
-          }
+      if (oblique_bad || n_caps < 2 || n_side < 8) continue;
+
+      double evals[3], evecs[3][3];
+      sym_eigen_3x3(cov, evals, evecs);
+      if (evals[2] <= 1e-18 || evals[0] > 1e-4 * evals[2] || evals[1] < 1e-2 * evals[2]) continue;
+      double ax[3] = {evecs[0][0], evecs[1][0], evecs[2][0]};
+      if (ax[0] * u0[0] + ax[1] * u0[1] + ax[2] * u0[2] < 0.0) {
+        ax[0] = -ax[0]; ax[1] = -ax[1]; ax[2] = -ax[2];
+      }
+
+      double z_lo = INF_D, z_hi = -INF_D;
+      for (int32_t vi : vset) {
+        const double* p = &mi.vertices[3 * vi];
+        double z = p[0] * ax[0] + p[1] * ax[1] + p[2] * ax[2];
+        z_lo = std::min(z_lo, z);
+        z_hi = std::max(z_hi, z);
+      }
+      double H = z_hi - z_lo;
+      if (H <= 1e-6) continue;
+
+      std::unordered_set<int32_t> side_v;
+      bool caps_ok = true;
+      for (int32_t ti : tris) {
+        const double* p0 = &mi.vertices[3 * mi.triangles[3 * ti + 0]];
+        const double* p1 = &mi.vertices[3 * mi.triangles[3 * ti + 1]];
+        const double* p2 = &mi.vertices[3 * mi.triangles[3 * ti + 2]];
+        double e1[3] = {p1[0] - p0[0], p1[1] - p0[1], p1[2] - p0[2]};
+        double e2[3] = {p2[0] - p0[0], p2[1] - p0[1], p2[2] - p0[2]};
+        double nx = e1[1] * e2[2] - e1[2] * e2[1];
+        double ny = e1[2] * e2[0] - e1[0] * e2[2];
+        double nz = e1[0] * e2[1] - e1[1] * e2[0];
+        double nl = std::sqrt(nx * nx + ny * ny + nz * nz);
+        if (nl <= 1e-18) continue;
+        double ad = std::abs((nx * ax[0] + ny * ax[1] + nz * ax[2]) / nl);
+        if (ad > 0.999) {
+          double xm = (p0[0] + p1[0] + p2[0]) / 3.0;
+          double ym = (p0[1] + p1[1] + p2[1]) / 3.0;
+          double zm = (p0[2] + p1[2] + p2[2]) / 3.0;
+          double z = xm * ax[0] + ym * ax[1] + zm * ax[2];
+          if (std::abs(z - z_lo) > tol && std::abs(z - z_hi) > tol) { caps_ok = false; break; }
+        } else {
+          for (int k = 0; k < 3; ++k) side_v.insert(mi.triangles[3 * ti + k]);
         }
+      }
+      if (!caps_ok || side_v.size() < 8) continue;
+
+      double e1_ax[3], e2_ax[3];
+      orthonormal_basis_from_axis(ax, e1_ax, e2_ax);
+      std::vector<std::pair<double, double>> pts2;
+      pts2.reserve(side_v.size());
+      for (int32_t vi : side_v) {
+        const double* p = &mi.vertices[3 * vi];
+        pts2.emplace_back(
+            p[0] * e1_ax[0] + p[1] * e1_ax[1] + p[2] * e1_ax[2],
+            p[0] * e2_ax[0] + p[1] * e2_ax[1] + p[2] * e2_ax[2]);
+      }
+      double c1 = 0.0, c2 = 0.0, R = 0.0, max_res = 0.0;
+      if (!fit_circle_2d_centered(pts2, c1, c2, R, max_res)) continue;
+      double a_ana = 2.0 * PI * R * H + 2.0 * PI * R * R;
+      double v_ana = PI * R * R * H;
+      if (max_res > rel_tol * R ||
+          std::abs(mesh_area - a_ana) > kMaxAreaRelErr * a_ana ||
+          std::abs(mesh_vol_abs - v_ana) > kMaxVolRelErr * v_ana) {
+        continue;
+      }
+
+      double p_base[3] = {
+          c1 * e1_ax[0] + c2 * e2_ax[0] + z_lo * ax[0],
+          c1 * e1_ax[1] + c2 * e2_ax[1] + z_lo * ax[1],
+          c1 * e1_ax[2] + c2 * e2_ax[2] + z_lo * ax[2],
+      };
+
+      double dot_sum = 0.0;
+      bool norm_ok = true;
+      for (int32_t ti : tris) {
+        const double* q0 = &mi.vertices[3 * mi.triangles[3 * ti + 0]];
+        const double* q1 = &mi.vertices[3 * mi.triangles[3 * ti + 1]];
+        const double* q2 = &mi.vertices[3 * mi.triangles[3 * ti + 2]];
+        double d1[3] = {q1[0] - q0[0], q1[1] - q0[1], q1[2] - q0[2]};
+        double d2[3] = {q2[0] - q0[0], q2[1] - q0[1], q2[2] - q0[2]};
+        double nx = d1[1] * d2[2] - d1[2] * d2[1];
+        double ny = d1[2] * d2[0] - d1[0] * d2[2];
+        double nz = d1[0] * d2[1] - d1[1] * d2[0];
+        double nl = std::sqrt(nx * nx + ny * ny + nz * nz);
+        if (nl <= 1e-18) continue;
+        double n_dot_ax = (nx * ax[0] + ny * ax[1] + nz * ax[2]) / nl;
+        double d = 0.0;
+        if (std::abs(n_dot_ax) > 0.999) {
+          double xm = (q0[0] + q1[0] + q2[0]) / 3.0;
+          double ym = (q0[1] + q1[1] + q2[1]) / 3.0;
+          double zm = (q0[2] + q1[2] + q2[2]) / 3.0;
+          double z = xm * ax[0] + ym * ax[1] + zm * ax[2];
+          d = (z > 0.5 * (z_lo + z_hi)) ? n_dot_ax : (-n_dot_ax);
+        } else {
+          double xm = (q0[0] + q1[0] + q2[0]) / 3.0 - p_base[0];
+          double ym = (q0[1] + q1[1] + q2[1]) / 3.0 - p_base[1];
+          double zm = (q0[2] + q1[2] + q2[2]) / 3.0 - p_base[2];
+          double z = xm * ax[0] + ym * ax[1] + zm * ax[2];
+          double rx = xm - z * ax[0], ry = ym - z * ax[1], rz = zm - z * ax[2];
+          double rl = std::sqrt(rx * rx + ry * ry + rz * rz);
+          if (rl <= 1e-18) continue;
+          d = (nx * rx + ny * ry + nz * rz) / (nl * rl);
+        }
+        if (std::abs(d) < kMinNormalCos || (dot_sum != 0.0 && d * dot_sum < 0.0)) { norm_ok = false; break; }
+        dot_sum += d;
+      }
+      if (norm_ok && std::abs(dot_sum) > 0.5) {
+        as.kind = AnalyticKind::GCYL;
+        as.p0[0] = p_base[0]; as.p0[1] = p_base[1]; as.p0[2] = p_base[2];
+        as.ax[0] = ax[0]; as.ax[1] = ax[1]; as.ax[2] = ax[2];
+        as.len = H;
+        as.r = R; as.r2 = R * R;
+        as.zmin = 0.0; as.zmax = H;
+        as.has_caps = true;
+        as.has_sector = false;
+        as.sign_fwd = (dot_sum > 0.0) ? 1.0 : -1.0;
+        as.area = a_ana;
+        as.signed_vol = as.sign_fwd * PI * R * R * H;
+        set_general_cyl_aabb(as);
+        return as;
       }
     }
   }
