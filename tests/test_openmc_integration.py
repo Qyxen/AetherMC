@@ -439,6 +439,92 @@ print('PY_OK', u.material_names, u.bounding_box)
                     f"COL err={abs(f_col.sum()-c_col)/c_col:.2e} | VTK={vtk_outs[0].name}"
                 )
 
+    def test_02d_non_watertight_mesh_lost_particles(self):
+        """Non-watertight cells must disable max_dist cutoff so escaped rays trigger lost-particle errors."""
+        try:
+            import openmc
+            import openmc.mgxs
+            import aethermc
+        except ImportError as exc:
+            self.skipTest(f"openmc/aethermc Python packages not installed: {exc}")
+
+        if not hasattr(openmc, "AetherMCUniverse"):
+            self.skipTest("Patched openmc.AetherMCUniverse not installed in active Python")
+
+        with tempfile.TemporaryDirectory() as td:
+            d = Path(td)
+            groups = openmc.mgxs.EnergyGroups([0.0, 20.0e6])
+            xs = openmc.XSdata("fuel", groups)
+            xs.order = 0
+            xs.set_total([0.05])       # mfp = 20 cm -> finite max_dist on every transport step
+            xs.set_absorption([0.05])
+            xs.set_scatter_matrix([[[0.0]]])
+
+            mg_lib = openmc.MGXSLibrary(groups)
+            mg_lib.add_xsdata(xs)
+            mg_path = d / "mgxs.h5"
+            mg_lib.export_to_hdf5(mg_path)
+
+            fuel = openmc.Material(name="fuel")
+            fuel.add_macroscopic("fuel")
+            mats = openmc.Materials([fuel])
+            mats.cross_sections = str(mg_path)
+
+            # Open box [-5, 5]^3 missing the top (+z) face -> rays fired toward +z escape through the gap
+            a = 5.0
+            verts = np.array([
+                [-a, -a, -a], [a, -a, -a], [a, a, -a], [-a, a, -a],
+                [-a, -a,  a], [a, -a,  a], [a, a,  a], [-a, a,  a],
+            ], dtype=np.float64)
+            # Omit top +z triangles [4, 5, 6] and [4, 6, 7]
+            tris = np.array([
+                [0, 2, 1], [0, 3, 2],
+                [0, 1, 5], [0, 5, 4],
+                [2, 3, 7], [2, 7, 6],
+                [0, 4, 7], [0, 7, 3],
+                [1, 2, 6], [1, 6, 5],
+            ], dtype=np.int32)
+            sids = np.zeros(len(tris), dtype=np.int32)
+            vols = [
+                aethermc.VolumeInfo(0, 1, "fuel"),
+                aethermc.VolumeInfo(1, 2, "void", is_implicit_complement=True),
+            ]
+            surfs = [aethermc.SurfaceInfo(0, 1, 0, 1, aethermc.BoundaryCondition.VACUUM)]
+            amc_path = d / "broken_box.amc"
+            aethermc.save_amc(amc_path, verts, tris, sids, vols, surfs)
+
+            settings = openmc.Settings()
+            settings.run_mode = "fixed source"
+            settings.energy_mode = "multi-group"
+            settings.particles = 100
+            settings.batches = 1
+            settings.max_lost_particles = 200
+            settings.source = openmc.IndependentSource(
+                space=openmc.stats.Point((0.0, 0.0, 0.0)),
+                angle=openmc.stats.Monodirectional((0.0, 0.0, 1.0)),
+            )
+
+            model_dir = d / "run_broken"
+            model_dir.mkdir()
+            openmc.Model(openmc.Geometry(openmc.AetherMCUniverse(amc_path)), mats, settings).export_to_xml(model_dir)
+
+            env = os.environ.copy()
+            env["OMP_NUM_THREADS"] = "1"
+            res = subprocess.run(
+                [str(self.openmc_bin), "-s", "1"],
+                cwd=model_dir,
+                env=env,
+                capture_output=True,
+                text=True,
+            )
+            out = res.stdout + "\n" + res.stderr
+            self.assertEqual(res.returncode, 0, f"Unexpected OpenMC failure:\n{out}")
+            self.assertIn("non-watertight volume(s)", out)
+            self.assertIn("No intersection found with AetherMC cell", out)
+            m_lost = re.search(r"([0-9]+)\s+particles had lost geometry", out)
+            if m_lost:
+                self.assertGreaterEqual(int(m_lost.group(1)), 50)
+
     def test_03_stl_to_amc_vs_analytic_csg(self):
         """Pure STL -> .amc -> zero-MOAB OpenMC verified against analytic CSG!"""
         if not os.environ.get("OPENMC_CROSS_SECTIONS"):
