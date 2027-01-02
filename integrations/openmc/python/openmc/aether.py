@@ -15,31 +15,42 @@ from .utility_funcs import input_path
 
 
 def _read_amc_metadata(filename: Path, length_multiplier: float = 1.0):
-    """Read bounding box and material names from an AetherMC .amc file."""
+    """Read bounding box and material names from an AetherMC .amc file (v1 or v2)."""
     with open(filename, 'rb') as f:
         data = f.read(28)
         if len(data) < 28 or data[:8] != b'AETHERMC':
             raise ValueError(f"Not a valid .amc file: {filename}")
         version, n_verts, n_tris, n_vols, n_surfs = struct.unpack('<I4i', data[8:28])
-        if version != 1:
+        if version not in (1, 2):
             raise ValueError(f"Unsupported .amc version {version}")
-        if n_verts <= 0 or n_tris <= 0 or n_vols <= 0 or n_surfs <= 0:
+        if (
+            n_vols <= 0
+            or n_surfs <= 0
+            or n_verts < 0
+            or n_tris < 0
+            or (version == 1 and (n_verts == 0 or n_tris == 0))
+            or (n_tris > 0 and n_verts == 0)
+        ):
             raise ValueError(f"Corrupt .amc header counts in {filename}")
 
         file_size = f.seek(0, 2)
-        min_bytes = 28 + n_verts * 24 + n_tris * 16 + n_vols * 10 + n_surfs * 13
+        min_bytes = (32 if version == 2 else 28) + n_verts * 24 + n_tris * 16 + n_vols * 10 + n_surfs * 13
         if file_size < min_bytes:
             raise ValueError(
                 f"Truncated .amc file {filename}: expected at least {min_bytes} bytes, got {file_size}"
             )
-        rem_mat_bytes = file_size - min_bytes
+        rem_tail_bytes = file_size - min_bytes
 
         f.seek(28, 0)
-        vert_buf = f.read(n_verts * 24)
-        if len(vert_buf) != n_verts * 24:
-            raise ValueError(f"Truncated vertex data in .amc file: {filename}")
-        verts = np.frombuffer(vert_buf, dtype='<f8').reshape(n_verts, 3) * length_multiplier
-        bbox = openmc.BoundingBox(verts.min(axis=0), verts.max(axis=0))
+        bmin = np.array([np.inf, np.inf, np.inf], dtype=np.float64)
+        bmax = np.array([-np.inf, -np.inf, -np.inf], dtype=np.float64)
+        if n_verts > 0:
+            vert_buf = f.read(n_verts * 24)
+            if len(vert_buf) != n_verts * 24:
+                raise ValueError(f"Truncated vertex data in .amc file: {filename}")
+            verts = np.frombuffer(vert_buf, dtype='<f8').reshape(n_verts, 3) * length_multiplier
+            bmin = np.minimum(bmin, verts.min(axis=0))
+            bmax = np.maximum(bmax, verts.max(axis=0))
 
         # Skip triangles (3*int32) and tri_surf_idx (int32)
         f.seek(n_tris * 16, 1)
@@ -50,9 +61,9 @@ def _read_amc_metadata(filename: Path, length_multiplier: float = 1.0):
             if len(hdr) != 10:
                 raise ValueError(f"Truncated volume header in .amc file: {filename}")
             _gid, _is_ic, _is_gy, mat_len = struct.unpack('<iBBI', hdr)
-            if mat_len > rem_mat_bytes:
+            if mat_len > rem_tail_bytes:
                 raise ValueError(f"Corrupt material length ({mat_len}) in .amc file: {filename}")
-            rem_mat_bytes -= mat_len
+            rem_tail_bytes -= mat_len
             mat_raw = f.read(mat_len)
             if len(mat_raw) != mat_len:
                 raise ValueError(f"Truncated material string in .amc file: {filename}")
@@ -60,6 +71,50 @@ def _read_amc_metadata(filename: Path, length_multiplier: float = 1.0):
             if mat_name and mat_name.lower() not in ('void', 'vacuum', 'graveyard'):
                 materials.append(mat_name)
 
+        if version == 2:
+            f.seek(n_surfs * 13, 1)
+            np_raw = f.read(4)
+            if len(np_raw) != 4:
+                raise ValueError(f"Truncated analytic patch count in .amc file: {filename}")
+            (n_patches,) = struct.unpack('<I', np_raw)
+            patch_fmt = struct.Struct('<iBBBx16d')
+            if n_patches * patch_fmt.size != rem_tail_bytes:
+                raise ValueError(f"Corrupt .amc v2 analytic patch block size in {filename}")
+            for _ in range(n_patches):
+                raw_p = f.read(patch_fmt.size)
+                if len(raw_p) != patch_fmt.size:
+                    raise ValueError(f"Truncated analytic patch record in .amc file: {filename}")
+                vals = patch_fmt.unpack(raw_p)
+                kind = vals[1]
+                p0 = np.array(vals[5:8], dtype=np.float64) * length_multiplier
+                ax = np.array(vals[8:11], dtype=np.float64)
+                r = float(vals[11]) * length_multiplier
+                plen = float(vals[13]) * length_multiplier
+                if kind == 1:  # SPHERE
+                    bmin = np.minimum(bmin, p0 - r)
+                    bmax = np.maximum(bmax, p0 + r)
+                elif kind == 2:  # GCYL
+                    nrm = float(np.linalg.norm(ax))
+                    u = ax / nrm if nrm > 0.0 else np.array([0.0, 0.0, 1.0])
+                    p1 = p0 + plen * u
+                    ext = r * np.sqrt(np.maximum(0.0, 1.0 - u * u))
+                    bmin = np.minimum(bmin, np.minimum(p0, p1) - ext)
+                    bmax = np.maximum(bmax, np.maximum(p0, p1) + ext)
+                elif kind == 4:  # DISK
+                    nrm = float(np.linalg.norm(ax))
+                    u = ax / nrm if nrm > 0.0 else np.array([0.0, 0.0, 1.0])
+                    ext = r * np.sqrt(np.maximum(0.0, 1.0 - u * u))
+                    bmin = np.minimum(bmin, p0 - ext)
+                    bmax = np.maximum(bmax, p0 + ext)
+                elif kind == 3:  # REVOLUTION_Z
+                    r0, z0, r1 = ax * length_multiplier
+                    rmax = max(r0, r1)
+                    bmin = np.minimum(bmin, np.array([-rmax, -rmax, min(z0, plen)]))
+                    bmax = np.maximum(bmax, np.array([rmax, rmax, max(z0, plen)]))
+
+    if not np.all(np.isfinite(bmin)) or not np.all(np.isfinite(bmax)):
+        raise ValueError(f"Could not determine finite bounding box from .amc file: {filename}")
+    bbox = openmc.BoundingBox(bmin, bmax)
     return bbox, sorted(set(materials)), n_vols, n_surfs
 
 
@@ -275,4 +330,85 @@ class AetherMCUniverse(openmc.UniverseBase):
             self._cells.pop(cell.id, None)
         else:
             self._cells.pop(cell, None)
+
+    @classmethod
+    def from_csg(
+        cls,
+        geometry_or_universe,
+        filename: cv.PathLike = None,
+        *,
+        universe_id=None,
+        name: str = '',
+        auto_geom_ids: bool = True,
+        length_multiplier: float = 1.0,
+        bounds=None,
+        merge_lattice_cells: bool = True,
+    ) -> "AetherMCUniverse":
+        """Compile an OpenMC CSG Geometry or Universe into an AetherMCUniverse.
+
+        Parameters
+        ----------
+        geometry_or_universe : openmc.Geometry or openmc.UniverseBase
+            CSG geometry or sub-universe containing planes, cylinders, spheres,
+            Z-cones, nested transformed universes, or RectLattice / HexLattice grids.
+        filename : path-like, optional
+            Destination ``.amc`` file path. If omitted, writes an absolute temporary
+            ``.amc`` file so XML exports from any working directory locate it.
+        universe_id : int, optional
+            Universe ID (auto-assigned if None).
+        name : str, optional
+            Human-readable universe name.
+        auto_geom_ids : bool, optional
+            Avoid cell/surface ID collisions in hybrid CSG + AetherMC models
+            (automatically disabled when per-cell temperature/density overrides
+            are emitted so override cell IDs match).
+        length_multiplier : float, optional
+            Coordinate scale factor passed to AetherMCUniverse.
+        bounds : tuple of (lower_left, upper_right), optional
+            Explicit finite bounding box when compiling an unbounded sub-universe.
+        merge_lattice_cells : bool, optional
+            Merge identical-material outer cells inside a lattice into one volume
+            to eliminate internal virtual grid crossings (default True).
+        """
+        import os
+        import tempfile
+        import uuid
+        import aethermc
+
+        verts, tris, tsurf, vols, surfs, patches, flat_cells = aethermc.compile_csg_to_mesh_input(
+            geometry_or_universe,
+            bounds=bounds,
+            merge_lattice_cells=merge_lattice_cells,
+        )
+
+        has_overrides = any(
+            (fc.temperature is not None or fc.density is not None) and fc.material_obj is not None
+            for fc in flat_cells
+        )
+        if filename is None:
+            uid_tag = universe_id if universe_id is not None else uuid.uuid4().hex[:8]
+            amc_path = Path(tempfile.gettempdir()) / f"aethermc_csg_{uid_tag}_{os.getpid()}.amc"
+        else:
+            amc_path = Path(filename)
+
+        aethermc.save_amc(amc_path, verts, tris, tsurf, vols, surfs, analytic_patches=patches)
+
+        use_auto_ids = False if has_overrides else bool(auto_geom_ids)
+        univ = cls(
+            amc_path,
+            universe_id=universe_id,
+            name=name,
+            auto_geom_ids=use_auto_ids,
+            length_multiplier=length_multiplier,
+        )
+        if has_overrides:
+            for vi, fc in enumerate(flat_cells):
+                if (fc.temperature is not None or fc.density is not None) and fc.material_obj is not None:
+                    ov = openmc.Cell(cell_id=vols[vi].global_id, fill=fc.material_obj)
+                    if fc.temperature is not None:
+                        ov.temperature = fc.temperature
+                    if fc.density is not None:
+                        ov.density = fc.density
+                    univ.add_cell(ov)
+        return univ
 

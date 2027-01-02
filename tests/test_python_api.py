@@ -1094,6 +1094,24 @@ class TestAetherMCTetMesh(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 aethermc.TetMesh.from_file(p_bad_amsh)
 
+            # Pure zero-triangle analytic .amc v2 roundtrip
+            p_v2 = td / "pure_analytic.amc"
+            v_empty = np.zeros((0, 3), dtype=np.float64)
+            t_empty = np.zeros((0, 3), dtype=np.int32)
+            ts_empty = np.zeros((0,), dtype=np.int32)
+            vols_v2 = [
+                aethermc.VolumeInfo(0, 1, "fuel"),
+                aethermc.VolumeInfo(1, 2, "void", is_implicit_complement=True),
+            ]
+            surfs_v2 = [aethermc.SurfaceInfo(0, 1, 0, 1, aethermc.BoundaryCondition.VACUUM)]
+            patches_v2 = [aethermc.AnalyticPatch(surf_idx=0, kind=aethermc.AnalyticKind.SPHERE, p0=(0.0, 0.0, 0.0), r=4.0)]
+            aethermc.save_amc(p_v2, v_empty, t_empty, ts_empty, vols_v2, surfs_v2, analytic_patches=patches_v2)
+            with aethermc.from_amc(p_v2, length_multiplier=0.5) as eng_v2:
+                self.assertTrue(eng_v2.is_watertight)
+                self.assertAlmostEqual(eng_v2.measure_volume(0), (4.0 / 3.0) * np.pi * 8.0, places=9)
+                h2 = eng_v2.ray_fire(0, [0.0, 0.0, 0.0], [0.0, 1.0, 0.0])
+                self.assertAlmostEqual(h2.dist, 2.0, places=12)
+
 
 if __name__ == "__main__":
     unittest.main()

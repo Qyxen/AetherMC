@@ -30,6 +30,24 @@ class CRayHit(ctypes.Structure):
     ]
 
 
+class CAnalyticPatch(ctypes.Structure):
+    _fields_ = [
+        ("surf_idx", ctypes.c_int32),
+        ("kind", ctypes.c_uint8),
+        ("has_caps", ctypes.c_uint8),
+        ("has_sector", ctypes.c_uint8),
+        ("pad", ctypes.c_uint8),
+        ("sign_fwd", ctypes.c_double),
+        ("p0", ctypes.c_double * 3),
+        ("ax", ctypes.c_double * 3),
+        ("r", ctypes.c_double),
+        ("r_in", ctypes.c_double),
+        ("len", ctypes.c_double),
+        ("sec_n0", ctypes.c_double * 3),
+        ("sec_n1", ctypes.c_double * 3),
+    ]
+
+
 class CStats(ctypes.Structure):
     _fields_ = [
         ("num_volumes", ctypes.c_int32),
@@ -117,6 +135,14 @@ def get_lib() -> ctypes.CDLL:
         c_i32, p_i32, p_i32, p_i32, p_u8,
     ]
     lib.aethermc_build.restype = c_i32
+
+    lib.aethermc_build_analytic.argtypes = [
+        c_vp, c_i32, p_f64, c_i32, p_i32, p_i32,
+        c_i32, p_i32, p_i8, p_i8,
+        c_i32, p_i32, p_i32, p_i32, p_u8,
+        c_i32, ctypes.POINTER(CAnalyticPatch),
+    ]
+    lib.aethermc_build_analytic.restype = c_i32
 
     lib.aethermc_ray_fire.argtypes = [c_vp, c_i32, p_f64, p_f64, c_f64, c_i32, c_i32]
     lib.aethermc_ray_fire.restype = CRayHit

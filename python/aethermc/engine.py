@@ -9,13 +9,21 @@ from typing import Optional, Sequence
 
 import numpy as np
 
-from ._lib import CConfig, get_lib
+from ._lib import CAnalyticPatch, CConfig, get_lib
 
 
 class BoundaryCondition(IntEnum):
     TRANSMISSION = 0
     VACUUM = 1
     REFLECTIVE = 2
+
+
+class AnalyticKind(IntEnum):
+    FREEFORM = 0
+    SPHERE = 1
+    GCYL = 2
+    REVOLUTION_Z = 3
+    DISK = 4
 
 
 @dataclass
@@ -89,6 +97,39 @@ class SurfaceInfo:
     boundary_condition: BoundaryCondition = BoundaryCondition.TRANSMISSION
 
 
+@dataclass(frozen=True)
+class AnalyticPatch:
+    surf_idx: int
+    kind: AnalyticKind
+    sign_fwd: float = 1.0
+    p0: tuple[float, float, float] = (0.0, 0.0, 0.0)
+    ax: tuple[float, float, float] = (0.0, 0.0, 1.0)
+    r: float = 0.0
+    r_in: float = 0.0
+    len: float = 0.0
+    has_caps: bool = False
+    has_sector: bool = False
+    sec_n0: tuple[float, float, float] = (0.0, 0.0, 0.0)
+    sec_n1: tuple[float, float, float] = (0.0, 0.0, 0.0)
+
+    def to_c(self) -> CAnalyticPatch:
+        return CAnalyticPatch(
+            surf_idx=int(self.surf_idx),
+            kind=int(self.kind),
+            has_caps=int(bool(self.has_caps)),
+            has_sector=int(bool(self.has_sector)),
+            pad=0,
+            sign_fwd=float(self.sign_fwd),
+            p0=(ctypes.c_double * 3)(*(float(x) for x in self.p0)),
+            ax=(ctypes.c_double * 3)(*(float(x) for x in self.ax)),
+            r=float(self.r),
+            r_in=float(self.r_in),
+            len=float(self.len),
+            sec_n0=(ctypes.c_double * 3)(*(float(x) for x in self.sec_n0)),
+            sec_n1=(ctypes.c_double * 3)(*(float(x) for x in self.sec_n1)),
+        )
+
+
 class Engine:
     """Watertight AVX-512 BVH8 + Conservative SDF CAD geometry engine."""
 
@@ -101,7 +142,7 @@ class Engine:
             raise MemoryError("Failed to allocate AetherMC engine")
         self.volumes: list[VolumeInfo] = []
         self.surfaces: list[SurfaceInfo] = []
-        self._mesh_cache: Optional[tuple[np.ndarray, np.ndarray, np.ndarray]] = None
+        self._mesh_cache: Optional[tuple[np.ndarray, np.ndarray, np.ndarray, list[AnalyticPatch]]] = None
 
     def close(self) -> None:
         if getattr(self, "_handle", None):
@@ -126,9 +167,12 @@ class Engine:
         volumes: Sequence[VolumeInfo],
         surfaces: Sequence[SurfaceInfo],
         config: Optional[Config] = None,
+        analytic_patches: Optional[Sequence[AnalyticPatch]] = None,
     ) -> "Engine":
         eng = cls(config=config)
-        eng.build_from_arrays(vertices, triangles, tri_surf_idx, volumes, surfaces)
+        eng.build_from_arrays(
+            vertices, triangles, tri_surf_idx, volumes, surfaces, analytic_patches=analytic_patches
+        )
         return eng
 
     def build_from_arrays(
@@ -138,13 +182,21 @@ class Engine:
         tri_surf_idx: np.ndarray,
         volumes: Sequence[VolumeInfo],
         surfaces: Sequence[SurfaceInfo],
+        analytic_patches: Optional[Sequence[AnalyticPatch]] = None,
     ) -> None:
+        patches = list(analytic_patches) if analytic_patches else []
         verts = np.ascontiguousarray(vertices, dtype=np.float64)
         tris = np.ascontiguousarray(triangles, dtype=np.int32)
         tsurf = np.ascontiguousarray(tri_surf_idx, dtype=np.int32)
-        if verts.ndim != 2 or verts.shape[1] != 3 or verts.shape[0] <= 0:
+
+        if verts.size == 0 and tris.size == 0 and patches:
+            verts = np.zeros((0, 3), dtype=np.float64)
+            tris = np.zeros((0, 3), dtype=np.int32)
+            tsurf = np.zeros((0,), dtype=np.int32)
+
+        if verts.ndim != 2 or verts.shape[1] != 3 or (not patches and verts.shape[0] <= 0):
             raise ValueError(f"vertices must have shape (N, 3) with N > 0, got {verts.shape}")
-        if tris.ndim != 2 or tris.shape[1] != 3 or tris.shape[0] <= 0:
+        if tris.ndim != 2 or tris.shape[1] != 3 or (not patches and tris.shape[0] <= 0):
             raise ValueError(f"triangles must have shape (M, 3) with M > 0, got {tris.shape}")
         if tsurf.ndim != 1 or len(tsurf) != len(tris):
             raise ValueError(f"tri_surf_idx must be 1D with length {len(tris)}, got shape {tsurf.shape}")
@@ -153,12 +205,15 @@ class Engine:
         n_surfs = len(surfaces)
         if n_vols <= 0 or n_surfs <= 0:
             raise ValueError(f"volumes and surfaces must be non-empty (got {n_vols} vols, {n_surfs} surfs)")
-        if not np.all(np.isfinite(verts)):
+        if verts.size > 0 and not np.all(np.isfinite(verts)):
             raise ValueError("vertices contain non-finite coordinates")
-        if np.any(tris < 0) or np.any(tris >= len(verts)):
-            raise ValueError("triangles contain out-of-range vertex index")
-        if np.any(tsurf < 0) or np.any(tsurf >= n_surfs):
-            raise ValueError("tri_surf_idx contains out-of-range surface index")
+        if tris.size > 0:
+            if len(verts) == 0:
+                raise ValueError("triangles provided with empty vertices")
+            if np.any(tris < 0) or np.any(tris >= len(verts)):
+                raise ValueError("triangles contain out-of-range vertex index")
+            if np.any(tsurf < 0) or np.any(tsurf >= n_surfs):
+                raise ValueError("tri_surf_idx contains out-of-range surface index")
 
         vol_gids = np.array([v.global_id for v in volumes], dtype=np.int32)
         vol_ic = np.array([1 if v.is_implicit_complement else 0 for v in volumes], dtype=np.int8)
@@ -173,37 +228,61 @@ class Engine:
         if np.any(surf_bcs > int(BoundaryCondition.REFLECTIVE)):
             raise ValueError("surface boundary_condition out of range")
 
-        ok = self._lib.aethermc_build(
-            self._handle,
-            len(verts),
-            verts.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
-            len(tris),
-            tris.ctypes.data_as(ctypes.POINTER(ctypes.c_int32)),
-            tsurf.ctypes.data_as(ctypes.POINTER(ctypes.c_int32)),
-            n_vols,
-            vol_gids.ctypes.data_as(ctypes.POINTER(ctypes.c_int32)),
-            vol_ic.ctypes.data_as(ctypes.POINTER(ctypes.c_int8)),
-            vol_gy.ctypes.data_as(ctypes.POINTER(ctypes.c_int8)),
-            n_surfs,
-            surf_gids.ctypes.data_as(ctypes.POINTER(ctypes.c_int32)),
-            surf_fwd.ctypes.data_as(ctypes.POINTER(ctypes.c_int32)),
-            surf_bwd.ctypes.data_as(ctypes.POINTER(ctypes.c_int32)),
-            surf_bcs.ctypes.data_as(ctypes.POINTER(ctypes.c_uint8)),
-        )
+        for p in patches:
+            if p.surf_idx < 0 or p.surf_idx >= n_surfs:
+                raise ValueError(f"AnalyticPatch surf_idx {p.surf_idx} out of range [0, {n_surfs})")
+
+        v_ptr = verts.ctypes.data_as(ctypes.POINTER(ctypes.c_double)) if len(verts) > 0 else ctypes.POINTER(ctypes.c_double)()
+        t_ptr = tris.ctypes.data_as(ctypes.POINTER(ctypes.c_int32)) if len(tris) > 0 else ctypes.POINTER(ctypes.c_int32)()
+        ts_ptr = tsurf.ctypes.data_as(ctypes.POINTER(ctypes.c_int32)) if len(tsurf) > 0 else ctypes.POINTER(ctypes.c_int32)()
+
+        if patches:
+            c_patches = (CAnalyticPatch * len(patches))(*(p.to_c() for p in patches))
+            ok = self._lib.aethermc_build_analytic(
+                self._handle,
+                len(verts), v_ptr,
+                len(tris), t_ptr, ts_ptr,
+                n_vols,
+                vol_gids.ctypes.data_as(ctypes.POINTER(ctypes.c_int32)),
+                vol_ic.ctypes.data_as(ctypes.POINTER(ctypes.c_int8)),
+                vol_gy.ctypes.data_as(ctypes.POINTER(ctypes.c_int8)),
+                n_surfs,
+                surf_gids.ctypes.data_as(ctypes.POINTER(ctypes.c_int32)),
+                surf_fwd.ctypes.data_as(ctypes.POINTER(ctypes.c_int32)),
+                surf_bwd.ctypes.data_as(ctypes.POINTER(ctypes.c_int32)),
+                surf_bcs.ctypes.data_as(ctypes.POINTER(ctypes.c_uint8)),
+                len(patches),
+                c_patches,
+            )
+        else:
+            ok = self._lib.aethermc_build(
+                self._handle,
+                len(verts), v_ptr,
+                len(tris), t_ptr, ts_ptr,
+                n_vols,
+                vol_gids.ctypes.data_as(ctypes.POINTER(ctypes.c_int32)),
+                vol_ic.ctypes.data_as(ctypes.POINTER(ctypes.c_int8)),
+                vol_gy.ctypes.data_as(ctypes.POINTER(ctypes.c_int8)),
+                n_surfs,
+                surf_gids.ctypes.data_as(ctypes.POINTER(ctypes.c_int32)),
+                surf_fwd.ctypes.data_as(ctypes.POINTER(ctypes.c_int32)),
+                surf_bwd.ctypes.data_as(ctypes.POINTER(ctypes.c_int32)),
+                surf_bcs.ctypes.data_as(ctypes.POINTER(ctypes.c_uint8)),
+            )
         if not ok:
             raise RuntimeError("AetherMC engine build failed (check mesh inputs)")
 
         self.volumes = list(volumes)
         self.surfaces = list(surfaces)
-        self._mesh_cache = (verts, tris, tsurf)
+        self._mesh_cache = (verts, tris, tsurf, patches)
 
     def export_amc(self, filename) -> None:
         """Export this engine's welded geometry & topology to a compact .amc binary file."""
         if self._mesh_cache is None:
             raise RuntimeError("No mesh data available to export")
         from .io_amc import save_amc
-        verts, tris, tsurf = self._mesh_cache
-        save_amc(filename, verts, tris, tsurf, self.volumes, self.surfaces)
+        verts, tris, tsurf, patches = self._mesh_cache
+        save_amc(filename, verts, tris, tsurf, self.volumes, self.surfaces, analytic_patches=patches)
 
     @property
     def num_volumes(self) -> int:

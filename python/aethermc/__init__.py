@@ -3,7 +3,10 @@
 from pathlib import Path
 from typing import Optional, Union
 
+from .csg import compile_csg_to_mesh_input, from_csg
 from .engine import (
+    AnalyticKind,
+    AnalyticPatch,
     BoundaryCondition,
     BuildStats,
     Config,
@@ -12,7 +15,7 @@ from .engine import (
     SurfaceInfo,
     VolumeInfo,
 )
-from .io_amc import from_amc, load_amc_arrays, save_amc
+from .io_amc import from_amc, load_amc_arrays, load_amc_data, save_amc
 from .io_h5m import from_h5m, load_h5m_arrays
 from .io_stl import from_stl, load_stl_arrays, read_stl_triangles, write_stl_binary
 from .tetmesh import TetMesh, TetMeshStats
@@ -41,6 +44,8 @@ def load(
 
 __all__ = [
     "__version__",
+    "AnalyticKind",
+    "AnalyticPatch",
     "BoundaryCondition",
     "BuildStats",
     "Config",
@@ -50,11 +55,14 @@ __all__ = [
     "TetMesh",
     "TetMeshStats",
     "VolumeInfo",
+    "compile_csg_to_mesh_input",
     "from_amc",
+    "from_csg",
     "from_h5m",
     "from_stl",
     "load",
     "load_amc_arrays",
+    "load_amc_data",
     "load_h5m_arrays",
     "load_stl_arrays",
     "read_stl_triangles",

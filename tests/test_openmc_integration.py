@@ -682,6 +682,183 @@ print('PY_OK', u.material_names, u.bounding_box)
                 self.assertNotIn("lost", out_r.lower())
                 print(f"\n  [RandomRay CI] CSG k={k_csg:.4f} | Aether ASD+Tet k={k_cad:.4f} | 0 lost")
 
+    def test_02f_csg_to_aethermc_and_hybrid(self):
+        """Zero-data multi-group OpenMC verification of from_csg (spheres, PWR RectLattice, HexLattice, ZCone) & hybrid Torus+AetherMC."""
+        try:
+            import openmc
+            import openmc.mgxs
+            import aethermc
+        except ImportError as exc:
+            self.skipTest(f"openmc/aethermc Python packages not installed: {exc}")
+
+        if not hasattr(openmc.AetherMCUniverse, "from_csg"):
+            self.skipTest("Patched openmc.AetherMCUniverse.from_csg not installed in active Python")
+
+        with tempfile.TemporaryDirectory() as td:
+            d = Path(td)
+            groups = openmc.mgxs.EnergyGroups([0.0, 20.0e6])
+            xs_f = openmc.XSdata("fuel", groups)
+            xs_f.order = 0
+            xs_f.set_total([0.38])
+            xs_f.set_absorption([0.16])
+            xs_f.set_fission([0.12])
+            xs_f.set_nu_fission([0.30])
+            xs_f.set_chi([1.0])
+            xs_f.set_scatter_matrix([[[0.22]]])
+
+            xs_c = openmc.XSdata("clad", groups)
+            xs_c.order = 0
+            xs_c.set_total([0.25])
+            xs_c.set_absorption([0.01])
+            xs_c.set_scatter_matrix([[[0.24]]])
+
+            xs_w = openmc.XSdata("water", groups)
+            xs_w.order = 0
+            xs_w.set_total([0.42])
+            xs_w.set_absorption([0.02])
+            xs_w.set_scatter_matrix([[[0.40]]])
+
+            mg_lib = openmc.MGXSLibrary(groups)
+            mg_lib.add_xsdatas([xs_f, xs_c, xs_w])
+            mg_path = d / "mgxs.h5"
+            mg_lib.export_to_hdf5(mg_path)
+
+            fuel = openmc.Material(name="fuel")
+            fuel.add_macroscopic("fuel")
+            clad = openmc.Material(name="clad")
+            clad.add_macroscopic("clad")
+            water = openmc.Material(name="water")
+            water.add_macroscopic("water")
+            mats = openmc.Materials([fuel, clad, water])
+            mats.cross_sections = str(mg_path)
+
+            def run_mg(run_dir: Path, geom: openmc.Geometry, box_lo, box_hi) -> float:
+                run_dir.mkdir(exist_ok=True)
+                settings = openmc.Settings()
+                settings.energy_mode = "multi-group"
+                settings.batches = 25
+                settings.inactive = 5
+                settings.particles = 1000
+                settings.seed = 99
+                settings.source = openmc.IndependentSource(
+                    space=openmc.stats.Box(box_lo, box_hi)
+                )
+                openmc.Model(geom, mats, settings).export_to_xml(run_dir)
+                out, k_val, k_std, _ = _run_openmc(self.openmc_bin, run_dir, self.threads)
+                self.assertNotIn("lost", out.lower())
+                self.assertIsNotNone(k_val)
+                return float(k_val), float(k_std)
+
+            # 1) Pure zero-triangle concentric CSG spheres -> AetherMCUniverse.from_csg
+            s1 = openmc.Sphere(r=10.0)
+            s2 = openmc.Sphere(r=16.0, boundary_type="vacuum")
+            sph_csg = openmc.Universe(cells=[
+                openmc.Cell(fill=fuel, region=-s1),
+                openmc.Cell(fill=water, region=+s1 & -s2),
+            ])
+            sph_amc = d / "sph.amc"
+            sph_aeth = openmc.AetherMCUniverse.from_csg(sph_csg, filename=sph_amc)
+            self.assertEqual(set(sph_aeth.material_names), {"fuel", "water"})
+            k_sph_csg, _ = run_mg(d / "sph_csg", openmc.Geometry(sph_csg), [-9, -9, -9], [9, 9, 9])
+            k_sph_aeth, _ = run_mg(d / "sph_aeth", openmc.Geometry(sph_aeth), [-9, -9, -9], [9, 9, 9])
+            self.assertLess(abs(k_sph_aeth - k_sph_csg), 0.015)
+
+            # 2) 3x3 PWR RectLattice with central water guide tube + reflective XY + vacuum Z
+            c_fuel = openmc.ZCylinder(r=0.41)
+            c_clad = openmc.ZCylinder(r=0.475)
+            pin_u = openmc.Universe(cells=[
+                openmc.Cell(fill=fuel, region=-c_fuel),
+                openmc.Cell(fill=clad, region=+c_fuel & -c_clad),
+                openmc.Cell(fill=water, region=+c_clad),
+            ])
+            gt_u = openmc.Universe(cells=[
+                openmc.Cell(fill=water, region=-c_fuel),
+                openmc.Cell(fill=clad, region=+c_fuel & -c_clad),
+                openmc.Cell(fill=water, region=+c_clad),
+            ])
+            lat = openmc.RectLattice()
+            lat.lower_left = (-1.89, -1.89)
+            lat.pitch = (1.26, 1.26)
+            lat.universes = [
+                [pin_u, pin_u, pin_u],
+                [pin_u, gt_u,  pin_u],
+                [pin_u, pin_u, pin_u],
+            ]
+            box_xy = openmc.model.RectangularParallelepiped(
+                -1.89, 1.89, -1.89, 1.89, -10.0, 10.0, boundary_type="reflective"
+            )
+            # Make Z faces vacuum so neutrons can leak axially
+            box_xy.zmin.boundary_type = "vacuum"
+            box_xy.zmax.boundary_type = "vacuum"
+            assy_csg = openmc.Universe(cells=[openmc.Cell(fill=lat, region=-box_xy)])
+
+            with aethermc.from_csg(assy_csg, output=d / "assy.amc") as eng_assy:
+                # 8 fuel + 9 clad + 1 merged water + 1 water guide-tube interior + 1 IC = 20 vols (not 28+)!
+                self.assertEqual(eng_assy.num_volumes, 20)
+                self.assertTrue(eng_assy.is_watertight)
+
+            assy_aeth = openmc.AetherMCUniverse.from_csg(assy_csg, filename=d / "assy_omc.amc")
+            k_lat_csg, _ = run_mg(d / "lat_csg", openmc.Geometry(assy_csg), [-1.8, -1.8, -9], [1.8, 1.8, 9])
+            k_lat_aeth, _ = run_mg(d / "lat_aeth", openmc.Geometry(assy_aeth), [-1.8, -1.8, -9], [1.8, 1.8, 9])
+            self.assertLess(abs(k_lat_aeth - k_lat_csg), 0.015)
+
+            # 3) Hybrid CSG + AetherMC: keep exotic ZTorus in OpenMC CSG around AetherMCUniverse.from_csg core!
+            inner_box = openmc.model.RectangularParallelepiped(-1.89, 1.89, -1.89, 1.89, -10.0, 10.0)
+            core_csg = openmc.Universe(cells=[openmc.Cell(fill=lat, region=-inner_box)])
+            core_aeth = openmc.AetherMCUniverse.from_csg(core_csg, filename=d / "core_sub.amc")
+            tor = openmc.ZTorus(x0=0.0, y0=0.0, z0=0.0, a=7.5, b=1.5, c=1.5)
+            outer_sph = openmc.Sphere(r=14.0, boundary_type="vacuum")
+            hybrid_csg = openmc.Universe(cells=[
+                openmc.Cell(fill=core_csg, region=-inner_box),
+                openmc.Cell(fill=clad, region=-tor & +inner_box),
+                openmc.Cell(fill=water, region=+inner_box & +tor & -outer_sph),
+            ])
+            hybrid_univ = openmc.Universe(cells=[
+                openmc.Cell(fill=core_aeth, region=-inner_box),
+                openmc.Cell(fill=clad, region=-tor & +inner_box),
+                openmc.Cell(fill=water, region=+inner_box & +tor & -outer_sph),
+            ])
+            k_hyb_csg, _ = run_mg(d / "hybrid_torus_csg", openmc.Geometry(hybrid_csg), [-1.8, -1.8, -9], [1.8, 1.8, 9])
+            k_hyb, _ = run_mg(d / "hybrid_torus", openmc.Geometry(hybrid_univ), [-1.8, -1.8, -9], [1.8, 1.8, 9])
+            self.assertLess(abs(k_hyb - k_hyb_csg), 0.015)
+
+            # 4) Direct ZTorus passed to from_csg must cleanly raise ValueError
+            tor_only = openmc.Universe(cells=[openmc.Cell(fill=clad, region=-tor)])
+            with self.assertRaises(ValueError):
+                aethermc.from_csg(tor_only)
+
+            # 5) ZCone frustum & HexLattice smoke verification
+            cone = openmc.ZCone(z0=-2.0, r2=0.25)
+            pz0 = openmc.ZPlane(z0=0.0, boundary_type="vacuum")
+            pz1 = openmc.ZPlane(z0=4.0, boundary_type="vacuum")
+            cone_univ = openmc.Universe(cells=[openmc.Cell(fill=fuel, region=-cone & +pz0 & -pz1)])
+            with aethermc.from_csg(cone_univ) as c_eng:
+                self.assertTrue(c_eng.is_watertight)
+                # Frustum radius goes from 1.0 at z=0 to 3.0 at z=4 -> V = pi * 4 / 3 * (1 + 3 + 9) = 52*pi/3
+                self.assertAlmostEqual(c_eng.measure_volume(0), (52.0 * np.pi / 3.0), places=7)
+
+            water_u = openmc.Universe(cells=[openmc.Cell(fill=water)])
+            hex_lat = openmc.HexLattice()
+            hex_lat.center = (0.0, 0.0)
+            hex_lat.pitch = (1.3,)
+            hex_lat.outer = water_u
+            hex_lat.universes = [[pin_u] * 6, [gt_u]]
+            hex_prism = openmc.model.HexagonalPrism(edge_length=2.2, orientation="y", boundary_type="reflective")
+            hex_univ = openmc.Universe(cells=[openmc.Cell(fill=hex_lat, region=-hex_prism & +pz0 & -pz1)])
+            with aethermc.from_csg(hex_univ) as h_eng:
+                self.assertTrue(h_eng.is_watertight)
+                self.assertGreater(h_eng.num_volumes, 5)
+            hex_aeth = openmc.AetherMCUniverse.from_csg(hex_univ, filename=d / "hex_omc.amc")
+            k_hex_csg, _ = run_mg(d / "hex_csg", openmc.Geometry(hex_univ), [-1.2, -1.2, 0.5], [1.2, 1.2, 3.5])
+            k_hex_aeth, _ = run_mg(d / "hex_aeth", openmc.Geometry(hex_aeth), [-1.2, -1.2, 0.5], [1.2, 1.2, 3.5])
+            self.assertLess(abs(k_hex_aeth - k_hex_csg), 0.015)
+
+            print(
+                f"\n  [CSG->AetherMC CI] Sph k={k_sph_aeth:.4f} (CSG {k_sph_csg:.4f}) | "
+                f"3x3 Lat k={k_lat_aeth:.4f} (CSG {k_lat_csg:.4f}) | "
+                f"Hex k={k_hex_aeth:.4f} (CSG {k_hex_csg:.4f}) | Hybrid+Torus k={k_hyb:.4f} | 0 lost"
+            )
+
     def test_03_stl_to_amc_vs_analytic_csg(self):
         """Pure STL -> .amc -> zero-MOAB OpenMC verified against analytic CSG!"""
         if not os.environ.get("OPENMC_CROSS_SECTIONS"):
