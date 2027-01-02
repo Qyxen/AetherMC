@@ -164,6 +164,10 @@ OpenMC's **Random Ray (TRRM)** multigroup transport mode works natively with bot
 - `source_region_meshes` accepts `openmc.AetherMCUniverse` domains alongside materials and cells, using `AetherMesh::bins_crossed` and `AetherMesh::get_bin` for fast unstructured Tet4 flat/linear source subdivision.
 - MPI subdomain transfers pack and restore `aether_last_tri()` and `aether_next_cell()` when a ray crosses MPI ranks mid-cell.
 
+> **Random Ray & Graveyards:** OpenMC Random Ray reflects rays at `VACUUM` boundaries (resetting angular flux to zero) instead of terminating them. If your CAD model uses an enclosing box graveyard around a curved or compact core, rays entering the outer `void` implicit complement travel across empty void corners to reach the graveyard walls, reducing in-core track density and subdividing void corners if you pass `[cad_univ]` directly to `source_region_meshes`. For best efficiency and minimal source-region miss rates:
+> - Scope `source_region_meshes` to active materials or cells (e.g. `[(sr_mesh, [fuel, water])]`) rather than `[cad_univ]`, or
+> - Assign a `VACUUM` boundary directly on the tight outer CAD surface (keeping `ray_source` strictly inside it) and/or increase `distance_active` (~1.5×) when keeping a box graveyard.
+
 ```python
 import openmc
 
@@ -177,7 +181,8 @@ settings.inactive = 10
 settings.particles = 2000
 settings.random_ray = {
     "source_shape": "linear",
-    "source_region_meshes": [(sr_mesh, [cad_univ])],
+    # Prefer active materials/cells when a box graveyard + outer void is present
+    "source_region_meshes": [(sr_mesh, [fuel, water])],
     "ray_source": openmc.IndependentSource(
         space=openmc.stats.Box([-20, -20, -20], [20, 20, 20]),
         angle=openmc.stats.Isotropic(),

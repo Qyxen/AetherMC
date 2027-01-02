@@ -596,7 +596,7 @@ print('PY_OK', u.material_names, u.bounding_box)
                 settings.seed = 42
                 settings.random_ray = {
                     "source_shape": "linear",
-                    "source_region_meshes": [(mesh_obj, [root_univ])],
+                    "source_region_meshes": [(mesh_obj, [fuel, water])],
                     "ray_source": openmc.IndependentSource(
                         space=openmc.stats.Box([-20.0, -20.0, -20.0], [20.0, 20.0, 20.0]),
                         angle=openmc.stats.Isotropic(),
@@ -656,6 +656,10 @@ print('PY_OK', u.material_names, u.bounding_box)
                 refl_dir.mkdir()
                 refl_univ = openmc.AetherMCUniverse(REFL_H5M)
                 lo, hi = refl_univ.bounding_box
+                tet_r = aethermc.TetMesh.from_box(lo, hi, shape=(2, 2, 2))
+                amsh_r = d / "sr_refl.amsh"
+                tet_r.save_amsh(amsh_r)
+                um_r = openmc.UnstructuredMesh(str(amsh_r), library="aethermc")
                 settings_r = openmc.Settings()
                 settings_r.energy_mode = "multi-group"
                 settings_r.batches = 20
@@ -664,6 +668,7 @@ print('PY_OK', u.material_names, u.bounding_box)
                 settings_r.seed = 7
                 settings_r.random_ray = {
                     "source_shape": "flat",
+                    "source_region_meshes": [(um_r, [refl_univ])],
                     "ray_source": openmc.IndependentSource(
                         space=openmc.stats.Box(lo + 0.5, hi - 0.5),
                         angle=openmc.stats.Isotropic(),
