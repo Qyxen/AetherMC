@@ -23,7 +23,7 @@ struct Config {
   int max_convex_planes = 48;           // Max planes for convex-polytope fast path
   int small_vol_tri_threshold = 16;     // Direct SIMD scan threshold (no BVH)
   double neg_hit_tol = 1e-11;           // Tiny negative-t tolerance for corner roundoff
-  bool enable_analytic_surfaces = true; // Pillar 5: Aether-ASD Per-Surface Analytic Distillation
+  bool enable_analytic_surfaces = false; // Pillar 5: Aether-ASD (opt-in via Config or AETHERMC_ANALYTIC=1)
 };
 
 // =============================================================================

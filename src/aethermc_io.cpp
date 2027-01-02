@@ -390,25 +390,53 @@ bool load_h5m(const std::string& filename, MeshInput& out, double length_multipl
     }
   }
 
-  // GEOM_SENSE_2: sparse array of pairs of uint64 handles
+  // GEOM_SENSE_2: dense (/tstt/sets/tags/GEOM_SENSE_2) and sparse (/tstt/tags/GEOM_SENSE_2/{id_list,values})
+  // pairs of uint64 volume handles
   std::unordered_map<uint64_t, std::pair<uint64_t, uint64_t>> sense2;
   {
-    std::vector<uint64_t> ids;
-    if (h5_read_vec(file, "tstt/tags/GEOM_SENSE_2/id_list", H5T_NATIVE_UINT64, ids) &&
-        h5_exists(file, "tstt/tags/GEOM_SENSE_2/values")) {
-      hid_t ds = H5Dopen2(file, "tstt/tags/GEOM_SENSE_2/values", H5P_DEFAULT);
-      if (ds >= 0) {
+    auto read_sense2_ds = [&](const char* val_path, const std::vector<uint64_t>* ids) {
+      if (!h5_exists(file, val_path)) return;
+      hid_t ds = H5Dopen2(file, val_path, H5P_DEFAULT);
+      if (ds < 0) return;
+      hid_t sp = H5Dget_space(ds);
+      int nd = H5Sget_simple_extent_ndims(sp);
+      std::vector<hsize_t> dims(nd > 0 ? nd : 0, 0);
+      if (nd > 0) H5Sget_simple_extent_dims(sp, dims.data(), nullptr);
+      hid_t tp = H5Dget_type(ds);
+      bool is_array = (H5Tget_class(tp) == H5T_ARRAY);
+      size_t count = ids ? ids->size() : (nd >= 1 ? static_cast<size_t>(dims[0]) : 0);
+      std::vector<uint64_t> vals(count * 2, 0);
+      herr_t err = -1;
+      if (count == 0) {
+        err = 0;
+      } else if (is_array) {
         hsize_t arr_dim[1] = {2};
         hid_t mem_t = H5Tarray_create2(H5T_NATIVE_UINT64, 1, arr_dim);
-        std::vector<uint64_t> vals(ids.size() * 2, 0);
-        if (!ids.empty() && H5Dread(ds, mem_t, H5S_ALL, H5S_ALL, H5P_DEFAULT, vals.data()) >= 0) {
-          for (size_t i = 0; i < ids.size(); ++i) {
-            sense2[ids[i]] = {vals[2 * i], vals[2 * i + 1]};
+        err = H5Dread(ds, mem_t, H5S_ALL, H5S_ALL, H5P_DEFAULT, vals.data());
+        H5Tclose(mem_t);
+      } else if (nd == 2 && dims[1] == 2) {
+        err = H5Dread(ds, H5T_NATIVE_UINT64, H5S_ALL, H5S_ALL, H5P_DEFAULT, vals.data());
+      }
+      if (err >= 0) {
+        for (size_t i = 0; i < count; ++i) {
+          uint64_t fv = vals[2 * i];
+          uint64_t bv = vals[2 * i + 1];
+          uint64_t h = ids ? (*ids)[i] : (s_start + static_cast<uint64_t>(i));
+          if (ids || fv != 0 || bv != 0) {
+            sense2[h] = {fv, bv};
           }
         }
-        H5Tclose(mem_t);
-        H5Dclose(ds);
       }
+      H5Tclose(tp);
+      H5Sclose(sp);
+      H5Dclose(ds);
+    };
+
+    // Dense first, then sparse overrides (matching _read_tag_map)
+    read_sense2_ds("tstt/sets/tags/GEOM_SENSE_2", nullptr);
+    std::vector<uint64_t> ids;
+    if (h5_read_vec(file, "tstt/tags/GEOM_SENSE_2/id_list", H5T_NATIVE_UINT64, ids)) {
+      read_sense2_ds("tstt/tags/GEOM_SENSE_2/values", &ids);
     }
   }
 
@@ -436,8 +464,8 @@ bool load_h5m(const std::string& filename, MeshInput& out, double length_multipl
     if (nit == name_lists.end()) continue;
     get_members(kv.first, members);
     for (const auto& gname : nit->second) {
-      std::string gl = to_lower_str(gname);
-      if (gl.find("graveyard") != std::string::npos) {
+      std::string gl = to_lower_str(trim_str(gname));
+      if (gl == "graveyard") {
         for (uint64_t m : members) {
           vol_is_graveyard.insert(m);
           vol_material[m] = "graveyard";
@@ -452,16 +480,30 @@ bool load_h5m(const std::string& filename, MeshInput& out, double length_multipl
           if (!base.empty() && ic_material == "void") ic_material = base;
           continue;
         }
+        bool is_gy_mat = (mat_low == "graveyard");
         for (uint64_t m : members) {
-          if (vol_material.find(m) == vol_material.end()) vol_material[m] = mat;
-          if (mat_low == "graveyard") vol_is_graveyard.insert(m);
+          if (is_gy_mat) {
+            vol_is_graveyard.insert(m);
+            vol_material[m] = "graveyard";
+          } else if (vol_material.find(m) == vol_material.end()) {
+            vol_material[m] = mat;
+          }
         }
       } else if (gl.rfind("boundary:", 0) == 0 || gl.rfind("bc:", 0) == 0) {
         size_t col = gl.find(':');
         std::string bcs = trim_str(gl.substr(col + 1));
         BoundaryCondition bc = BoundaryCondition::TRANSMISSION;
-        if (bcs.rfind("vac", 0) == 0) bc = BoundaryCondition::VACUUM;
-        else if (bcs.rfind("refl", 0) == 0) bc = BoundaryCondition::REFLECTIVE;
+        if (bcs == "vacuum" || bcs == "vac") {
+          bc = BoundaryCondition::VACUUM;
+        } else if (bcs == "reflective" || bcs == "reflecting" || bcs == "refl") {
+          bc = BoundaryCondition::REFLECTIVE;
+        } else if (bcs == "transmission" || bcs == "trans") {
+          bc = BoundaryCondition::TRANSMISSION;
+        } else {
+          std::cerr << "AetherMC error: unknown boundary condition '" << gname
+                    << "' in '" << filename << "'. Supported: vacuum, reflective, transmission.\n";
+          return false;
+        }
         for (uint64_t m : members) surf_bc[m] = bc;
       }
     }
@@ -517,7 +559,7 @@ bool load_h5m(const std::string& filename, MeshInput& out, double length_multipl
     vm.is_implicit_complement = (vh == ic_handle);
     vm.material = vol_material.count(vh)
         ? vol_material[vh]
-        : (vm.is_implicit_complement ? ic_material : "void");
+        : (vm.is_implicit_complement ? ic_material : "");
     vm.is_graveyard = (vol_is_graveyard.count(vh) > 0);
     if (vm.is_implicit_complement) ic_idx = static_cast<int32_t>(i);
     out.volumes.push_back(std::move(vm));

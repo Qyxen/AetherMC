@@ -238,6 +238,12 @@ void AetherUniverse::init_geometry(const MaterialOverrides& material_overrides,
 
     if (material_overrides.count(c->id_)) {
       override_assign_material(c, material_overrides);
+    } else if (mat_str.empty() && !is_ic && !is_gy) {
+      fatal_error(fmt::format(
+        "AetherMC cell {} (volume global ID {}) has no material assigned in '{}'. "
+        "Assign a mat:<name> group (or mat:void for explicit void) or provide a "
+        "<cell> material override in geometry.xml.",
+        c->id_, gid, filename_));
     } else if (mat_str.empty() || mat_str == "void" || mat_str == "vacuum" ||
                mat_str == "graveyard" || is_gy) {
       c->material_.push_back(MATERIAL_VOID);
